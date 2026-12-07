@@ -13,6 +13,7 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
+import com.mrgnstr.harmony.feature.settings.SettingsPage
 
 /** Home and Library sit in the tab bar; Search is the separate round button beside it, with its own back stack. */
 enum class Tab(val label: String) {
@@ -36,7 +37,6 @@ sealed interface Dest {
     data class LibrarySongs(val accent: Int? = null) : Dest
     data class Genre(val name: String) : Dest
     data class Playlist(val playlistId: Long) : Dest
-    data object Settings : Dest
     /** Debug: every design-system piece in one place (M2). */
     data object Gallery : Dest
     /** Debug: the Apple Music-style flow background prototype, a submenu of the gallery. */
@@ -129,7 +129,6 @@ private fun Dest.encode(): List<Any> = when (this) {
     is Dest.LibrarySongs -> listOf("librarySongs") + listOfNotNull(accent)
     is Dest.Genre -> listOf("genre", name)
     is Dest.Playlist -> listOf("playlist", playlistId)
-    Dest.Settings -> listOf("settings")
     Dest.Gallery -> listOf("gallery")
     Dest.FlowGallery -> listOf("flowGallery")
 }
@@ -149,9 +148,44 @@ private fun decodeDest(parts: List<Any>): Dest? = runCatching {
         "librarySongs" -> Dest.LibrarySongs(parts.getOrNull(1) as? Int)
         "genre" -> Dest.Genre(parts[1] as String)
         "playlist" -> Dest.Playlist(parts[1] as Long)
-        "settings" -> Dest.Settings
         "gallery" -> Dest.Gallery
         "flowGallery" -> Dest.FlowGallery
         else -> null
     }
 }.getOrNull()
+
+/**
+ * Settings: a layer over the whole app (tab bar and mini player included), with its own back stack of pages. Empty = closed.
+ * Opening it leaves the tabs as they were; closing it uncovers them unchanged.
+ */
+@Stable
+class SettingsNavigator(initial: List<SettingsPage> = emptyList()) {
+    val stack: SnapshotStateList<SettingsPage> = mutableStateListOf<SettingsPage>().apply { addAll(initial) }
+    val isOpen: Boolean get() = stack.isNotEmpty()
+
+    /** Whether the last move was a back, which pages read to animate as going back. */
+    var lastWasBack by mutableStateOf(false)
+        private set
+    var lastBackByGesture by mutableStateOf(false)
+        private set
+
+    fun open() { if (stack.isEmpty()) { lastWasBack = false; stack.add(SettingsPage.Home) } }
+    fun push(page: SettingsPage) { if (page !in stack) { lastWasBack = false; stack.add(page) } }
+    fun pop(byGesture: Boolean = false) {
+        if (stack.isEmpty()) return
+        lastWasBack = true; lastBackByGesture = byGesture
+        stack.removeAt(stack.lastIndex)
+    }
+    /** At once, without the back motion (something else is opening over the app). */
+    fun close() { stack.clear() }
+
+    companion object {
+        val Saver: Saver<SettingsNavigator, List<String>> = Saver(
+            save = { nav -> nav.stack.map { it.name } },
+            restore = { saved -> SettingsNavigator(saved.mapNotNull { name -> SettingsPage.entries.firstOrNull { it.name == name } }) },
+        )
+    }
+}
+
+@Composable
+fun rememberSettingsNavigator(): SettingsNavigator = rememberSaveable(saver = SettingsNavigator.Saver) { SettingsNavigator() }

@@ -84,4 +84,9 @@ object Symbols {
     val CheckCircle = Symbol('\uF0BE')
     val Error = Symbol('\uF8B6')
     val Wifi = Symbol('\uE63E')
+    val PlayCircle = Symbol('\uE1C4')
+    val CloudDownload = Symbol('\uE2C0')
+    val BugReport = Symbol('\uE868')
+    val Logout = Symbol('\uE9BA')
+    val PhoneAndroid = Symbol('\uF2DB')
 }

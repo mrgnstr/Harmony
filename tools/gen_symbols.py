@@ -106,6 +106,11 @@ ICONS = {
     "CheckCircle": "check_circle",
     "Error": "error",
     "Wifi": "wifi",
+    "PlayCircle": "play_circle",
+    "CloudDownload": "cloud_download",
+    "BugReport": "bug_report",
+    "Logout": "logout",
+    "PhoneAndroid": "phone_android",
 }
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

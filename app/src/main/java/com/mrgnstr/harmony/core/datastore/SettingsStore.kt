@@ -150,13 +150,6 @@ class SettingsStore @Inject constructor(@ApplicationContext private val context:
 
     suspend fun setLyricsOffsetMs(ms: Int) { context.settingsDataStore.edit { it[lyricsOffsetKey] = ms } }
 
-    private val systemBarFadeKey = booleanPreferencesKey("system_bar_fade")
-
-    /** Content fading into the page colour behind the status and navigation bars (on by default). */
-    val systemBarFade: Flow<Boolean> = context.settingsDataStore.data.map { it[systemBarFadeKey] ?: true }
-
-    suspend fun setSystemBarFade(on: Boolean) { context.settingsDataStore.edit { it[systemBarFadeKey] = on } }
-
     private fun sortKey(tab: String) = stringPreferencesKey("sort_$tab")
 
     /** The saved ordering of each library tab, by tab name; tabs never sorted are missing. */

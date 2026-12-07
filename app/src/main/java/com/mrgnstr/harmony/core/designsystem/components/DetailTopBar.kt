@@ -51,9 +51,17 @@ fun DetailTopBar(
     }
 }
 
-/** False while this page's own enter transition is running: pages hold back their heavy content until it has settled. */
+/**
+ * False while this page's own enter transition is running: pages hold back their heavy content until it has settled. Once settled it
+ * stays true: a page that is leaving (a back) keeps what it shows. Dropping the track list as the back began rebuilt the page in that
+ * frame (a visible pause) and left only the header to slide away.
+ */
 @Composable
 fun rememberTransitionSettled(): Boolean {
     val transition = androidx.navigation3.ui.LocalNavAnimatedContentScope.current.transition
-    return transition.currentState == androidx.compose.animation.EnterExitState.Visible && transition.targetState == androidx.compose.animation.EnterExitState.Visible
+    val now = transition.currentState == androidx.compose.animation.EnterExitState.Visible && transition.targetState == androidx.compose.animation.EnterExitState.Visible
+    // Not a state: whatever brings a change here (the transition) recomposes this anyway.
+    val latched = androidx.compose.runtime.remember { BooleanArray(1) }
+    if (now) latched[0] = true
+    return latched[0]
 }

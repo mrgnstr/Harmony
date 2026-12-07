@@ -135,7 +135,6 @@ import com.mrgnstr.harmony.feature.onboarding.NotificationPermissionEffect
 import com.mrgnstr.harmony.feature.onboarding.OnboardingScreen
 import com.mrgnstr.harmony.feature.onboarding.rememberAudioPermissionState
 import com.mrgnstr.harmony.feature.search.SearchRoute
-import com.mrgnstr.harmony.feature.settings.SettingsRoute
 
 /** A back stack entry, scoped to its tab: the same album can be open on two tabs with independent state. */
 private data class TabDestination(val tab: Tab, val destination: Dest)
@@ -191,9 +190,11 @@ fun HarmonyApp(
  * chrome: the tab bar and the mini player / Now Playing sheet.
  */
 @Composable
-private fun ChromeTheme(nav: TabNavigator, schemes: SchemeFactory, dark: Boolean, tier: VisualTier, content: @Composable () -> Unit) {
+private fun ChromeTheme(nav: TabNavigator, schemes: SchemeFactory, dark: Boolean, tier: VisualTier, settingsOpen: () -> Boolean, content: @Composable () -> Unit) {
     val registry = LocalColorSourceRegistry.current
-    val back by rememberBackProgress()
+    // A back gesture in Settings (over the chrome) is not one between pages of the tab: the chrome keeps its colours.
+    // (Read only during a gesture, so opening and closing Settings does not recompose the chrome.)
+    val back = rememberBackProgress().value?.takeUnless { settingsOpen() }
     val stack = nav.backStack
     val top = TabDestination(nav.current, stack.last())
     val below = stack.getOrNull(stack.size - 2)?.let { TabDestination(nav.current, it) }
@@ -206,7 +207,7 @@ private fun ChromeTheme(nav: TabNavigator, schemes: SchemeFactory, dark: Boolean
 
 /** Progress (0…1) of a back gesture in progress, null when there is none. */
 @Composable
-private fun rememberBackProgress(): State<Float?> {
+internal fun rememberBackProgress(): State<Float?> {
     val dispatcher = LocalNavigationEventDispatcherOwner.current?.navigationEventDispatcher
     return produceState<Float?>(null, dispatcher) {
         dispatcher?.transitionState?.collect { state ->
@@ -259,6 +260,9 @@ private fun Shell(nav: TabNavigator, openPlayer: Int, schemes: SchemeFactory, da
     val player = hiltViewModel<NowPlayingViewModel>()
     val hasMedia by player.snapshot.collectAsStateWithLifecycle().let { st -> androidx.compose.runtime.remember { androidx.compose.runtime.derivedStateOf { st.value.hasMedia } } }
     val sheet = rememberPlayerSheetState()
+    val settingsNav = rememberSettingsNavigator()
+    // The blur radius (px) on the app while Settings closes; written by the layer, read only when drawing.
+    val underSettingsBlur = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     // Tabs are built when first shown, and the rest a moment after launch so the first switch to them is free too.
     val built = remember(nav) { mutableStateSetOf(nav.current) }
     LaunchedEffect(nav.current) { built.add(nav.current) }
@@ -291,14 +295,14 @@ private fun Shell(nav: TabNavigator, openPlayer: Int, schemes: SchemeFactory, da
     // A new tab or page starts with the full bar.
     LaunchedEffect(nav.current, nav.stackOf(nav.current).lastOrNull()) { minimize.expand() }
     // The notification was tapped: open Now Playing.
-    androidx.compose.runtime.LaunchedEffect(openPlayer) { if (openPlayer > 0) sheet.expand() }
+    androidx.compose.runtime.LaunchedEffect(openPlayer) { if (openPlayer > 0) { settingsNav.close(); sheet.expand() } }
     var rootHeightPx by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     // Pages pad for the tab bar only: scrolled to the end the bar is minimized and the mini player sits in its row, so no room is kept
     // for the mini player above it. In a wide layout the bar is at the side: only the mini player's row is kept (when there is one).
     val bottomInset = if (vertical && !hasMedia) navBottom else barTop
 
-    val entries = remember(nav) {
-        val openSettings = { nav.push(Dest.Settings); Unit }
+    val entries = remember(nav, settingsNav) {
+        val openSettings = { settingsNav.open() }
         val openGallery = { nav.push(Dest.Gallery); Unit }
         val openAlbum: (com.mrgnstr.harmony.core.model.Album) -> Unit = { nav.push(Dest.Album(it.id, it.title)) }
         val openArtist: (String) -> Unit = { nav.push(Dest.Artist(it)) }
@@ -331,7 +335,6 @@ private fun Shell(nav: TabNavigator, openPlayer: Int, schemes: SchemeFactory, da
                     )
                 }
             }
-            entry<Dest.Settings> { SettingsRoute(onBack = back, onOpenGallery = openGallery) }
             entry<Dest.Gallery> {
                 GalleryRoute(onBack = back,
                     onOpenAlbums = { nav.push(Dest.LibraryAlbums(it)) },
@@ -419,94 +422,127 @@ private fun Shell(nav: TabNavigator, openPlayer: Int, schemes: SchemeFactory, da
         SharedTransitionLayout {
             CompositionLocalProvider(LocalSharedTransitionScope provides this) {
                 Box(Modifier.fillMaxSize().onSizeChanged { rootHeightPx = it.height.toFloat() }) {
-                    // Its own scope: the colour read (it animates) must not recompose the whole shell.
-                    SurfaceFill()
-                    // Every tab keeps its own NavDisplay alive, laid side by side and slid as a row: switching tabs builds nothing (a page
-                    // is built once, keeps its scroll and state), where one NavDisplay swapping back stacks rebuilt the whole page mid-slide.
-                    Box(Modifier.fillMaxSize().nestedScroll(minimize.connection).chromeSource(blur)) {
-                        Tab.entries.forEach { tab ->
-                            // A tab is built on its first visit (the others shortly after launch, see above) and then stays.
-                            if (tab in built) key(tab) {
-                                // Only the tab on screen answers the back gesture; the others sit under a disabled dispatcher.
-                                val dispatcher = rememberNavigationEventDispatcherOwner(enabled = nav.current == tab)
-                                CompositionLocalProvider(LocalNavigationEventDispatcherOwner provides dispatcher) {
-                                    NavDisplay(
-                                        backStack = nav.stackOf(tab).map { TabDestination(tab, it) },
-                                        modifier = Modifier.fillMaxSize().clipToBounds().graphicsLayer {
-                                            translationX = (tab.ordinal - position.value) * size.width
-                                        },
-                                        onBack = { nav.pop(byGesture = SystemClock.uptimeMillis() - lastGestureAt[0] < 600) },
-                                        entryDecorators = listOf(
-                                            rememberSaveableStateHolderNavEntryDecorator(),
-                                            rememberViewModelStoreNavEntryDecorator(),
-                                        ),
-                                        sharedTransitionScope = this@SharedTransitionLayout,
-                                        entryProvider = tabEntries,
-                                        transitionSpec = { if (targetState.isCoverPage()) coverPushTransition() else pushTransition() },
-                                        popTransitionSpec = { backTransition(gesture = false) },
-                                        predictivePopTransitionSpec = { edge -> backTransition(gesture = true, fromRight = edge == NavigationEvent.EDGE_RIGHT) },
-                                    )
+                    // The whole app under Settings, pages and chrome: it comes into focus from a blur as Settings closes, like a page a
+                    // back uncovers. Read only when drawing.
+                    Box(Modifier.fillMaxSize().graphicsLayer {
+                        val radius = underSettingsBlur.floatValue
+                        renderEffect = if (radius > 0f && android.os.Build.VERSION.SDK_INT >= 31) {
+                            androidx.compose.ui.graphics.BlurEffect(radius, radius, androidx.compose.ui.graphics.TileMode.Clamp)
+                        } else null
+                    }) {
+                        // Its own scope: the colour read (it animates) must not recompose the whole shell.
+                        SurfaceFill()
+                        // Every tab keeps its own NavDisplay alive, laid side by side and slid as a row: switching tabs builds nothing (a page
+                        // is built once, keeps its scroll and state), where one NavDisplay swapping back stacks rebuilt the whole page mid-slide.
+                        Box(Modifier.fillMaxSize().nestedScroll(minimize.connection).chromeSource(blur)) {
+                            Tab.entries.forEach { tab ->
+                                // A tab is built on its first visit (the others shortly after launch, see above) and then stays.
+                                if (tab in built) key(tab) {
+                                    // Only the tab on screen answers the back gesture; the others sit under a disabled dispatcher.
+                                    val dispatcher = rememberNavigationEventDispatcherOwner(enabled = nav.current == tab)
+                                    // Off while Settings is open, set outside composition: reading that here rebuilt every tab (a stall
+                                    // as Settings opened and closed).
+                                    LaunchedEffect(dispatcher) {
+                                        snapshotFlow { nav.current == tab && !settingsNav.isOpen }
+                                            .collect { dispatcher.navigationEventDispatcher.isEnabled = it }
+                                    }
+                                    CompositionLocalProvider(LocalNavigationEventDispatcherOwner provides dispatcher) {
+                                        // A finger only drives the hold; letting go plays the rest (HoldingBack.kt).
+                                        CompositionLocalProvider(LocalNavigationEventDispatcherOwner provides rememberHoldingBackOwner()) {
+                                        NavDisplay(
+                                            backStack = nav.stackOf(tab).map { TabDestination(tab, it) },
+                                            modifier = Modifier.fillMaxSize().clipToBounds().graphicsLayer {
+                                                translationX = (tab.ordinal - position.value) * size.width
+                                            },
+                                            onBack = { nav.pop(byGesture = SystemClock.uptimeMillis() - lastGestureAt[0] < 600) },
+                                            entryDecorators = listOf(
+                                                rememberSaveableStateHolderNavEntryDecorator(),
+                                                rememberViewModelStoreNavEntryDecorator(),
+                                            ),
+                                            sharedTransitionScope = this@SharedTransitionLayout,
+                                            entryProvider = tabEntries,
+                                            transitionSpec = { if (targetState.isCoverPage()) coverPushTransition() else pushTransition() },
+                                            popTransitionSpec = { backTransition(gesture = false) },
+                                            predictivePopTransitionSpec = { edge -> backTransition(gesture = true, fromRight = edge == NavigationEvent.EDGE_RIGHT) },
+                                        )
+                                        }
+                                    }
                                 }
                             }
                         }
+                        // At a tab's root, back returns to the tab it was reached from; only at the first one does it leave the app.
+                        LeaveTabBackHandler(nav, settingsNav)
+                        ChromeTheme(nav, schemes, dark, tier.value, settingsOpen = { settingsNav.isOpen }) {
+                            AppBar(
+                                current = nav.current,
+                                onSelect = nav::select,
+                                blur = blur,
+                                minimize = { barMinimize.value },
+                                onExpand = minimize::expand,
+                                fold = { barFold.value },
+                                onSearchAgain = minimize::expand,
+                                sideSlide = { sheet.progress.value.coerceIn(0f, 1f) },
+                                vertical = vertical,
+                                slotLength = slotLength,
+                                modifier = (if (vertical) {
+                                    Modifier
+                                        .align(if (barSide == TabBarSide.Left) Alignment.BottomStart else Alignment.BottomEnd)
+                                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                                        .padding(start = FloatingChromeMargin, end = FloatingChromeMargin, bottom = sideBarBottom)
+                                } else Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = navBottom + AppBarEdgeGap))
+                                    // The open player slides the bar off the bottom; a mini player thrown down pushes it the same way (capped), and
+                                    // once the pill is gone the push springs back on its own.
+                                    .graphicsLayer {
+                                        if (vertical) {
+                                            // The open player pushes the bar off its own side.
+                                            val away = sheet.progress.value.coerceIn(0f, 1f) * (if (barSide == TabBarSide.Left) sideInsets.left else sideInsets.right).toPx()
+                                            translationX = if (barSide == TabBarSide.Left) -away else away
+                                            return@graphicsLayer
+                                        }
+                                        // Minimized, the bar's buttons leave to the sides instead (AppBar's sideSlide), so it does not also go down.
+                                        val docked = maxOf(barMinimize.value, barFold.value)
+                                        val slide = sheet.progress.value.coerceIn(0f, 1f) * (barTop + 16.dp).toPx() * (1f - docked)
+                                        val cap = 0.1f * (rootHeightPx - (barTop + MiniPlayerGap + MiniPlayerHeight).toPx())
+                                        val pushed = sheet.barPush
+                                        translationY = maxOf(slide, if (pushed > 0f && cap > 0f) cap * kotlin.math.tanh(pushed / cap) else 0f)
+                                    },
+                            )
+                            PlayerSheet(
+                                sheet, restingBottom = barTop + MiniPlayerGap, blur = blur, schemes = schemes, dark = dark,
+                                onThrownDown = minimize::collapse,
+                                dock = if (vertical) {
+                                    // Always on the bar's bottom row, beside the bar's column and as wide as what is left (so the next button stays).
+                                    MiniDock(
+                                        { 1f }, drop = MiniPlayerGap + AppBarHeight,
+                                        left = safeLeft + if (barBesideMini && barSide == TabBarSide.Left) AppBarHeight + BarGap else 0.dp,
+                                        right = safeRight + if (barBesideMini && barSide == TabBarSide.Right) AppBarHeight + BarGap else 0.dp,
+                                        compact = false,
+                                        // The pill is as wide as it is when the device is upright: its shorter side, less the margins.
+                                        maxWidth = androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp.dp - FloatingChromeMargin * 2,
+                                    )
+                                } else MiniDock({ maxOf(barMinimize.value, barFold.value) }, drop = MiniPlayerGap + AppBarHeight, left = AppBarHeight + BarGap, right = AppBarHeight + BarGap, fold = { barFold.value }),
+                            )
+                        }
                     }
-                    // At a tab's root, back returns to the tab it was reached from; only at the first one does it leave the app.
-                    BackHandler(enabled = nav.canLeaveTab) { nav.backToPreviousTab() }
-                    ChromeTheme(nav, schemes, dark, tier.value) {
-                        AppBar(
-                            current = nav.current,
-                            onSelect = nav::select,
-                            blur = blur,
-                            minimize = { barMinimize.value },
-                            onExpand = minimize::expand,
-                            fold = { barFold.value },
-                            onSearchAgain = minimize::expand,
-                            sideSlide = { sheet.progress.value.coerceIn(0f, 1f) },
-                            vertical = vertical,
-                            slotLength = slotLength,
-                            modifier = (if (vertical) {
-                                Modifier
-                                    .align(if (barSide == TabBarSide.Left) Alignment.BottomStart else Alignment.BottomEnd)
-                                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                                    .padding(start = FloatingChromeMargin, end = FloatingChromeMargin, bottom = sideBarBottom)
-                            } else Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = navBottom + AppBarEdgeGap))
-                                // The open player slides the bar off the bottom; a mini player thrown down pushes it the same way (capped), and
-                                // once the pill is gone the push springs back on its own.
-                                .graphicsLayer {
-                                    if (vertical) {
-                                        // The open player pushes the bar off its own side.
-                                        val away = sheet.progress.value.coerceIn(0f, 1f) * (if (barSide == TabBarSide.Left) sideInsets.left else sideInsets.right).toPx()
-                                        translationX = if (barSide == TabBarSide.Left) -away else away
-                                        return@graphicsLayer
-                                    }
-                                    // Minimized, the bar's buttons leave to the sides instead (AppBar's sideSlide), so it does not also go down.
-                                    val docked = maxOf(barMinimize.value, barFold.value)
-                                    val slide = sheet.progress.value.coerceIn(0f, 1f) * (barTop + 16.dp).toPx() * (1f - docked)
-                                    val cap = 0.1f * (rootHeightPx - (barTop + MiniPlayerGap + MiniPlayerHeight).toPx())
-                                    val pushed = sheet.barPush
-                                    translationY = maxOf(slide, if (pushed > 0f && cap > 0f) cap * kotlin.math.tanh(pushed / cap) else 0f)
-                                },
-                        )
-                        PlayerSheet(
-                            sheet, restingBottom = barTop + MiniPlayerGap, blur = blur, schemes = schemes, dark = dark,
-                            onThrownDown = minimize::collapse,
-                            dock = if (vertical) {
-                                // Always on the bar's bottom row, beside the bar's column and as wide as what is left (so the next button stays).
-                                MiniDock(
-                                    { 1f }, drop = MiniPlayerGap + AppBarHeight,
-                                    left = safeLeft + if (barBesideMini && barSide == TabBarSide.Left) AppBarHeight + BarGap else 0.dp,
-                                    right = safeRight + if (barBesideMini && barSide == TabBarSide.Right) AppBarHeight + BarGap else 0.dp,
-                                    compact = false,
-                                    // The pill is as wide as it is when the device is upright: its shorter side, less the margins.
-                                    maxWidth = androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp.dp - FloatingChromeMargin * 2,
-                                )
-                            } else MiniDock({ maxOf(barMinimize.value, barFold.value) }, drop = MiniPlayerGap + AppBarHeight, left = AppBarHeight + BarGap, right = AppBarHeight + BarGap, fold = { barFold.value }),
-                        )
-                    }
+                    // Over everything, the tab bar and the mini player included.
+                    SettingsLayer(
+                        settingsNav,
+                        sideInsets = SideInsets(left = safeLeft, right = safeRight),
+                        bottomInset = navBottom,
+                        backBlur = backBlur.value,
+                        underBlur = underSettingsBlur,
+                        onOpenGallery = { settingsNav.close(); nav.push(Dest.Gallery) },
+                    )
                 }
             }
         }
     }
+}
+
+/** At a tab's root, back returns to the tab it was reached from (not while Settings is over it); its own scope, for what it reads. */
+@Composable
+private fun LeaveTabBackHandler(nav: TabNavigator, settings: SettingsNavigator) {
+    BackHandler(enabled = nav.canLeaveTab && !settings.isOpen) { nav.backToPreviousTab() }
 }
 
 /** The theme's surface colour behind everything. */
@@ -541,7 +577,7 @@ private val CoverPageFade = tween<Float>(240, easing = LinearOutSlowInEasing)
 private fun coverPushTransition(): ContentTransform = ContentTransform(fadeIn(CoverPageFade, initialAlpha = 0f), ExitTransition.None)
 
 
-private fun pushTransition(): ContentTransform =
+internal fun pushTransition(): ContentTransform =
     (slideInHorizontally(PageSlide) { it / 4 } + fadeIn(PageFade)) togetherWith (slideOutHorizontally(PageSlide) { -it / 6 } + fadeOut(PageFade))
 
 /**
@@ -553,14 +589,14 @@ private fun pushTransition(): ContentTransform =
  * page shrinks and moves only a little over the drag ([BackDrag]), and letting go carries it the rest of the way out, along the same
  * curve ([BackFlyOut]). The arrow, with no finger, uses a decelerating curve.
  */
-private fun backTransition(gesture: Boolean, fromRight: Boolean = false): ContentTransform {
-    // A swipe from the right edge sends the page off to the left.
-    val dir = if (fromRight) -1 else 1
+internal fun backTransition(gesture: Boolean, fromRight: Boolean = false): ContentTransform {
+    // Under the finger the page leans with the swipe, from whichever edge it starts; let go, it always leaves to the right.
     val ms = if (gesture) GestureMs else BackMs
     val move = if (gesture) BackFlyOut else BackDecelerate
+    val leave = if (gesture && fromRight) BackFlyOutFromRight else move
     val shape = if (gesture) BackDrag else BackDecelerate
-    val enter = slideInHorizontally(tween(ms, easing = move)) { -dir * it / 5 } + fadeIn(tween(ms, easing = shape), initialAlpha = 0.6f)
-    val exit = slideOutHorizontally(tween(ms, easing = move)) { dir * it } + scaleOut(tween(ms, easing = shape), targetScale = BackScale)
+    val enter = slideInHorizontally(tween(ms, easing = move)) { -it / 5 } + fadeIn(tween(ms, easing = shape), initialAlpha = 0.6f)
+    val exit = slideOutHorizontally(tween(ms, easing = leave)) { it } + scaleOut(tween(ms, easing = shape), targetScale = BackScale)
     // The page going away stays on top of the one below it.
     return ContentTransform(enter, exit, targetContentZIndex = -1f)
 }
@@ -571,6 +607,14 @@ private fun backTransition(gesture: Boolean, fromRight: Boolean = false): Conten
  */
 private val BackFlyOut = Easing { x -> if (x < 0.5f) 0.08f * (x / 0.5f) else 0.08f + 0.92f * (1f - (1f - (x - 0.5f) / 0.5f).let { it * it }) }
 
+/**
+ * [BackFlyOut] for a swipe from the right edge: under the finger the page leans the other way (left, with the finger, below 0), and
+ * letting go still sends it off to the right, from wherever it leant to.
+ */
+private val BackFlyOutFromRight = Easing { x ->
+    if (x < 0.5f) -0.08f * (x / 0.5f) else -0.08f + 1.08f * (1f - (1f - (x - 0.5f) / 0.5f).let { it * it })
+}
+
 /** Reaches its end over the first 40% of the gesture and holds (the shrink and the rounding settle while the finger is still down). */
 private val BackDrag = Easing { x -> (x / 0.4f).coerceAtMost(1f) }
 
@@ -578,13 +622,13 @@ private val BackDrag = Easing { x -> (x / 0.4f).coerceAtMost(1f) }
 private val BackDecelerate = FastOutSlowInEasing
 
 /** One duration for every part of the back motion, so the pieces stay in step (under a finger the parts are scaled onto one progress). */
-private const val BackMs = 480
+internal const val BackMs = 480
 
 /** A swipe's motion is quicker: the part after letting go is what is left of this, so it must not drag. */
-private const val GestureMs = 300
+internal const val GestureMs = 300
 private const val BackScale = 0.9f
 private val BackCorner = 32.dp
-private val BackBlur = 24.dp
+internal val BackBlur = 24.dp
 
 /**
  * The back motion's effects on a page, driven by its own transition so the gesture's seek and the arrow's animation share them:
@@ -592,7 +636,7 @@ private val BackBlur = 24.dp
  * one coming back into view starts blurred and comes into focus as the other slides away ([backing]: a back is what brought it).
  */
 @Composable
-private fun BackEffects(leavingBack: Boolean, backing: Boolean, blurred: Boolean, ms: Int, content: @Composable () -> Unit) {
+internal fun BackEffects(leavingBack: Boolean, backing: Boolean, blurred: Boolean, ms: Int, content: @Composable () -> Unit) {
     val transition = LocalNavAnimatedContentScope.current.transition
     val radius by transition.animateDp(
         transitionSpec = { tween(if (targetState == EnterExitState.PostExit) ms else 0, easing = BackDrag) },
