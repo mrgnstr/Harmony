@@ -780,7 +780,11 @@ private fun rubyOf(line: LyricLine, lineEnd: Long): List<String>? {
 
 private const val WordJoiner = '\u2060'
 /** The text of a line as drawn: [display] has the spacing (inline placeholders of [inline]), [shown] is its plain string and [placed] the cues in it. */
-private class SpacedText(val display: AnnotatedString, val shown: String, val placed: List<Located>, val inline: Map<String, InlineTextContent> = emptyMap())
+private class SpacedText(
+    val display: AnnotatedString, val shown: String, val placed: List<Located>, val inline: Map<String, InlineTextContent> = emptyMap(),
+    /** Per placeholder: the cue's index, its last visible char and the placeholder's char (in [shown]). */
+    val holders: List<IntArray> = emptyList(),
+)
 
 /** [text] with a word joiner between the characters of each cue in [located] (not next to a space), and [located] moved to match. */
 private fun joinCues(text: String, located: List<Located>): Pair<String, List<Located>> {
@@ -979,8 +983,12 @@ private fun LyricText(
     // A syllable narrower than its pronunciation is followed by the missing width, so the pronunciations never run into each
     // other: an empty inline placeholder of exactly that width. (Letter spacing was tried: Android puts half of it before the
     // glyph and the layout's positions of what follows drift from the drawn ones, so the pronunciations ended up under the
-    // wrong syllables; zero-width characters get none at all.) The word joiner under the placeholder keeps lines from breaking there.
-    val spaced = remember(joined, joinedAt, rubyLayouts, style, density) {
+    // wrong syllables; zero-width characters get none at all.) A placeholder is U+FFFC to the line breaker, which may break on either
+    // side of it (the word joiner under it does not stop that), so a syllable could end a line with its room at the start of the
+    // next and its pronunciation, clamped to the line, drawn over the one before: [breaks] are the cues that then get a line break
+    // before them, found after each layout.
+    var breaks by remember(joined, joinedAt) { mutableStateOf(0 to emptySet<Int>()) }
+    val spaced = remember(joined, joinedAt, rubyLayouts, style, density, breaks) {
         if (!rubyOn) SpacedText(AnnotatedString(joined), joined, joinedAt)
         else {
             val plain = measurer.measure(joined, style, softWrap = false)
@@ -988,9 +996,11 @@ private fun LyricText(
             val b = AnnotatedString.Builder()
             val inline = HashMap<String, InlineTextContent>()
             val moved = ArrayList<Located>(joinedAt.size)
+            val holders = ArrayList<IntArray>()
             var cursor = 0
             for ((i, loc) in joinedAt.withIndex()) {
                 b.append(joined.substring(cursor, loc.a))
+                if (i in breaks.second) b.append('\n')
                 val a = b.length
                 var coreEnd = loc.b
                 while (coreEnd > loc.a + 1 && joined[coreEnd - 1].isWhitespace()) coreEnd--
@@ -1001,6 +1011,7 @@ private fun LyricText(
                     val extra = r.size.width + gap - w
                     if (extra > 0.5f) {
                         val id = "g$i"
+                        holders += intArrayOf(i, b.length - 1, b.length)
                         b.appendInlineContent(id, WordJoiner.toString())
                         inline[id] = InlineTextContent(
                             Placeholder(with(density) { extra.toSp() }, 1.sp, PlaceholderVerticalAlign.Bottom),
@@ -1013,7 +1024,7 @@ private fun LyricText(
             }
             b.append(joined.substring(cursor))
             val display = b.toAnnotatedString()
-            SpacedText(display, display.text, moved, inline)
+            SpacedText(display, display.text, moved, inline, holders)
         }
     }
     val shown = spaced.shown
@@ -1125,7 +1136,19 @@ private fun LyricText(
             },
         style = style, color = ink.copy(alpha = dim),
         inlineContent = spaced.inline,
-        onTextLayout = { layout = it },
+        onTextLayout = { result ->
+            layout = result
+            // A syllable whose room went to the next line moves there too (not one that already starts its line: it is too wide).
+            val width = result.layoutInput.constraints.maxWidth
+            val known = if (breaks.first == width) breaks.second else emptySet()
+            var more = known
+            for ((cue, last, holder) in spaced.holders) {
+                if (cue == 0 || cue in known || holder >= result.layoutInput.text.length) continue
+                val line = result.getLineForOffset(last)
+                if (result.getLineForOffset(holder) != line && result.getLineStart(line) != spaced.placed[cue].a) more = more + cue
+            }
+            if (breaks.first != width || more != known) breaks = width to more
+        },
     )
 }
 
