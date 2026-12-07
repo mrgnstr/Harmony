@@ -28,11 +28,19 @@ import com.mrgnstr.harmony.core.database.QueueDao
 import com.mrgnstr.harmony.core.database.toModel
 import com.mrgnstr.harmony.core.datastore.SettingsStore
 import com.mrgnstr.harmony.core.model.ReplayGainMode
+import com.mrgnstr.harmony.core.playback.haptics.HapticDriver
+import com.mrgnstr.harmony.core.playback.haptics.HapticTapSink
+import com.mrgnstr.harmony.core.playback.haptics.HapticTimeline
+import com.mrgnstr.harmony.core.playback.haptics.HapticsEngine
+import com.mrgnstr.harmony.core.playback.haptics.HapticsMode
+import com.mrgnstr.harmony.core.playback.haptics.hapticsSupported
+import com.mrgnstr.harmony.core.playback.haptics.systemHapticsAvailable
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
@@ -49,6 +57,10 @@ class PlaybackService : MediaSessionService() {
     @Inject lateinit var queueRestorer: QueueRestorer
     @Inject lateinit var navidrome: NavidromeRepository
     @Inject lateinit var settings: SettingsStore
+    @Inject lateinit var tempoRepository: com.mrgnstr.harmony.core.tempo.TempoRepository
+    @Inject lateinit var tempoIndexer: com.mrgnstr.harmony.core.tempo.TempoIndexer
+    @Inject lateinit var beatThis: com.mrgnstr.harmony.core.tempo.BeatThis
+    private var hapticMode = HapticsMode.Beat
     @Inject lateinit var transcodePolicy: com.mrgnstr.harmony.core.data.TranscodePolicy
     @Inject lateinit var songDao: com.mrgnstr.harmony.core.database.SongDao
     @Inject lateinit var network: com.mrgnstr.harmony.core.device.NetworkMonitor
@@ -63,6 +75,12 @@ class PlaybackService : MediaSessionService() {
     private var restoreHandled = false
     private var rgMode: ReplayGainMode = ReplayGainMode.Smart
     private var rgPreampDb: Float = 0f
+    private val hapticTimeline = HapticTimeline()
+    private var hapticDriver: HapticDriver? = null
+    private var hapticDelayMs = 0
+    private var hapticDefinition = com.mrgnstr.harmony.core.playback.haptics.HapticAnalyzer.DEFAULT_DEFINITION
+    /** The android.media.audiofx.HapticGenerator (API 31), typed loosely so the class never loads on older systems. */
+    private var systemHaptics: android.media.audiofx.AudioEffect? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -94,7 +112,29 @@ class PlaybackService : MediaSessionService() {
             .setBufferDurationsMs(/* min */ 60_000, /* max */ 180_000, /* forPlayback */ 1_000, /* afterRebuffer */ 3_000)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
-        val player = ExoPlayer.Builder(this)
+        // The decoded audio passes HapticTapSink on its way out, for music-as-vibration (only analysed while that is on) and each
+        // song's tempo (see onSongHeard).
+        val renderers = object : androidx.media3.exoplayer.DefaultRenderersFactory(this) {
+            override fun buildAudioSink(context: android.content.Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean) =
+                HapticTapSink(
+                    androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                        .setEnableFloatOutput(enableFloatOutput)
+                        .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
+                        // ~2 s of audio in the AudioTrack (default ~0.25-0.75 s): the haptics analysis runs that far ahead of what
+                        // is heard, so a RichTap pattern can cover ~2 s and the motor restarts (felt as taps) that much less often.
+                        // Pause, seek and volume stay immediate; a speed change takes this long to be heard.
+                        .setAudioTrackBufferSizeProvider(
+                            androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider.Builder()
+                                .setMinPcmBufferDurationUs(2_000_000)
+                                .setMaxPcmBufferDurationUs(2_500_000)
+                                .build(),
+                        )
+                        .build(),
+                    hapticTimeline,
+                    ::onSongHeard,
+                )
+        }
+        val player = ExoPlayer.Builder(this, renderers)
             .setLoadControl(loadControl)
             .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dataSources))
             .setAudioAttributes(
@@ -139,6 +179,7 @@ class PlaybackService : MediaSessionService() {
         // ReplayGain and live playback reporting to Navidrome
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                loadSongBeats(player)
                 applyReplayGain(player, mediaItem)
                 prewarmNextQuality(player)
                 val songId = mediaItem?.mediaId?.toLongOrNull() ?: return
@@ -190,6 +231,24 @@ class PlaybackService : MediaSessionService() {
             }
         }
 
+        scope.launch {
+            combine(settings.haptics, settings.hapticsEngine, settings.hapticsMode, settings.hapticsIntensity) { on, engine, mode, gain ->
+                HapticsConfig(on, engine, mode, gain)
+            }
+                .collect { applyHaptics(player, it) }
+        }
+        // Definition for the engine in use (each has its own).
+        scope.launch {
+            settings.hapticsEngine.flatMapLatest { settings.hapticsDefinition(HapticsEngine.resolve(it)) }
+                .collect { hapticDefinition = it; if (Build.VERSION.SDK_INT >= 26) hapticDriver?.definition = it }
+        }
+        // The delay for wherever the music is heard now.
+        scope.launch {
+            combine(settings.hapticsDelays, com.mrgnstr.harmony.core.playback.haptics.hapticsOutputFlow(this@PlaybackService)) { delays, output ->
+                delays[output.key] ?: output.defaultDelayMs
+            }.collect { hapticDelayMs = it; if (Build.VERSION.SDK_INT >= 26) hapticDriver?.delayMs = it }
+        }
+
         // Back to where playback stopped, paused. Saving only starts afterwards, so the empty player cannot overwrite the queue.
         scope.launch {
             val saved = loadSavedQueue()
@@ -203,6 +262,131 @@ class PlaybackService : MediaSessionService() {
             }
             persister.arm()
         }
+    }
+
+    private data class HapticsConfig(
+        val on: Boolean, val engine: HapticsEngine?, val mode: HapticsMode, val intensity: Float,
+    )
+
+    /**
+     * Music as vibration. Android's HapticGenerator where the device has it: it must be on the session before the AudioTrack is
+     * made (audio policy only routes a track to the haptic output for a session that already has the effect), so it goes on a
+     * new session id, which makes ExoPlayer build a new track. Elsewhere our port of it, through [HapticDriver].
+     */
+    private fun applyHaptics(player: ExoPlayer, config: HapticsConfig) {
+        val engine = HapticsEngine.resolve(config.engine)
+        val modeChanged = config.mode != hapticMode
+        hapticMode = config.mode
+        val useSystem = config.on && engine == HapticsEngine.System
+        val useApp = config.on && !useSystem && hapticsSupported(this)
+        if (useSystem && systemHaptics == null && Build.VERSION.SDK_INT >= 31) {
+            val audio = getSystemService(AUDIO_SERVICE) as AudioManager
+            val id = audio.generateAudioSessionId()
+            systemHaptics = runCatching {
+                android.media.audiofx.HapticGenerator.create(id).also { it.enabled = true }
+            }.onFailure { android.util.Log.w("Haptics", "HapticGenerator failed", it) }.getOrNull()
+            if (systemHaptics != null) player.setAudioSessionId(id)
+        } else if (!useSystem && systemHaptics != null) {
+            releaseSystemHaptics()
+            // A new session again, so the track leaves the haptic output.
+            player.setAudioSessionId((getSystemService(AUDIO_SERVICE) as AudioManager).generateAudioSessionId())
+        }
+        if (Build.VERSION.SDK_INT >= 26) {
+            if (useApp) {
+                val driver = hapticDriver ?: HapticDriver(this, hapticTimeline).also { hapticDriver = it }
+                val reload = !driver.running || modeChanged
+                if (songOffsetJob?.isActive != true) songOffsetJob = scope.launch {
+                    while (true) {
+                        if (hapticTimeline.songBeats != null) syncSongOffset(player)
+                        kotlinx.coroutines.delay(if (hapticTimeline.songOffsetUs == Long.MIN_VALUE) 100 else 2_000)
+                    }
+                }
+                driver.engine = engine
+                driver.mode = config.mode
+                driver.intensity = config.intensity
+                driver.delayMs = hapticDelayMs
+                driver.definition = hapticDefinition
+                driver.start()
+                if (reload) loadSongBeats(player)
+            } else {
+                hapticDriver?.stop()
+                songOffsetJob?.cancel()
+            }
+        }
+    }
+
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var songBeatsJob: kotlinx.coroutines.Job? = null
+    private var songOffsetJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * The song that just started gets its tempo now if it has none, so anything that needs it has it within a second or few:
+     * a local or downloaded file is always analysed (it costs only a moment of the CPU); a streamed song only when Beat mode needs
+     * it now (the server's ~2 MB Opus copy), otherwise it is analysed as it plays through (onSongHeard), at no cost. Beat mode
+     * then knocks on its beats, and doesn't knock until they are there.
+     */
+    private fun loadSongBeats(player: ExoPlayer) {
+        hapticTimeline.songBeats = null
+        hapticTimeline.songOffsetUs = Long.MIN_VALUE
+        songBeatsJob?.cancel()
+        val item = player.currentMediaItem ?: return
+        val songId = item.mediaId.toLongOrNull() ?: return
+        val beatMode = hapticDriver?.running == true && hapticMode == HapticsMode.Beat
+        songBeatsJob = scope.launch {
+            val tempo = tempoIndexer.analyseNow(songId, fetch = beatMode) ?: return@launch
+            if (tempo.bpm <= 0f || player.currentMediaItem?.mediaId != item.mediaId || hapticDriver?.running != true) return@launch
+            hapticTimeline.songBeats = com.mrgnstr.harmony.core.playback.haptics.HapticTimeline.SongBeats(songId, tempo.beatsMs)
+            syncSongOffset(player)
+            android.util.Log.d("Haptics", "Beat mode on the analysed beats ($tempo)")
+        }
+    }
+
+    /**
+     * The analysed beats are in song time and the timeline in the sink's: the difference is the song's start on the sink's
+     * clock, which the sink was given exactly (its stream offset, see HapticTimeline.songStartNear). The sink's clock less the
+     * player's position only picks which recorded start: that reading moved by 40-200 ms every time on the 11T
+     * (currentPosition advances in uneven steps), and used as the offset itself it shifted every knock that much every 2 s:
+     * skipped and double taps, never in sync.
+     */
+    private fun syncSongOffset(player: ExoPlayer) {
+        val now = hapticTimeline.nowUs(System.nanoTime()) ?: return
+        if (!player.isPlaying) return
+        val measured = now - player.currentPosition * 1000
+        val exact = hapticTimeline.songStartNear(measured)
+        val old = hapticTimeline.songOffsetUs
+        hapticTimeline.songOffsetUs = exact ?: measured
+        if (exact != old) {
+            android.util.Log.d("Haptics", if (exact == null) "song start not found (measured %d): using the reading".format(measured)
+                else "song start %d (the reading was %+.1f ms off)".format(exact, (measured - exact) / 1000f))
+        }
+    }
+
+    /**
+     * A song's audio has all been decoded (on the playback thread, ~2 s before it ends audibly, so the player still has it as its
+     * current item): its beats are found off the main thread and saved, unless what was heard doesn't match the song in length
+     * (it was started part way, or it is a stream without one), or it already has them (a file analysed when it started).
+     */
+    private fun onSongHeard(input: com.mrgnstr.harmony.core.tempo.BeatThisInput) {
+        mainHandler.post {
+            val player = livePlayer ?: return@post
+            val songId = player.currentMediaItem?.mediaId?.toLongOrNull() ?: return@post
+            val duration = player.duration
+            if (duration == C.TIME_UNSET || kotlin.math.abs(input.durationMs - duration) > 1_500) return@post
+            appScope.launch(Dispatchers.Default) {
+                if (tempoRepository.get(songId) != null) return@launch
+                input.finish()
+                val tempo = runCatching {
+                    com.mrgnstr.harmony.core.tempo.BeatGrid.tempo(beatThis.beatFrames(input.spectrogram(), input.frameCount))
+                }.onFailure { android.util.Log.w("Tempo", "heard $songId: analysis failed", it) }.getOrNull() ?: return@launch
+                tempoRepository.save(songId, tempo, com.mrgnstr.harmony.core.tempo.TempoSource.Playback)
+                android.util.Log.i("Tempo", "heard $songId: $tempo")
+            }
+        }
+    }
+
+    private fun releaseSystemHaptics() {
+        if (Build.VERSION.SDK_INT >= 31) systemHaptics?.let { runCatching { it.release() } }
+        systemHaptics = null
     }
 
     /** The stream resolver asks TranscodePolicy (a format probe for some files) on the loader thread: do it for the next item ahead of time. */
@@ -346,6 +530,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= 26) hapticDriver?.stop()
+        releaseSystemHaptics()
         persister?.run { flush(); release() }
         persister = null
         history?.release()

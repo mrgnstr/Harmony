@@ -13,6 +13,7 @@ import com.mrgnstr.harmony.core.model.DownloadQuality
 import com.mrgnstr.harmony.core.model.Song
 import com.mrgnstr.harmony.core.network.NavidromeHttpClient
 import com.mrgnstr.harmony.core.network.SubsonicApiClient
+import com.mrgnstr.harmony.core.tempo.TempoIndexer
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import javax.inject.Inject
@@ -47,6 +48,7 @@ class OfflineDownloadManager @Inject constructor(
     private val settings: SettingsStore,
     private val probe: AudioFormatProbe,
     private val policy: TranscodePolicy,
+    private val tempo: TempoIndexer,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
     private val offlineDir: File
@@ -80,6 +82,8 @@ class OfflineDownloadManager @Inject constructor(
                     _queue.update { q -> if (q.done + 1 >= q.total) QueueStatus() else q.copy(done = q.done + 1) }
                 }
             }
+            // The new files' tempo, while they're fresh.
+            tempo.analyseFiles()
         }
     }
 

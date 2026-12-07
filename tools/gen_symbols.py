@@ -102,6 +102,7 @@ ICONS = {
     "Equalizer": "equalizer",
     "Speed": "speed",
     "Nightlight": "nightlight",
+    "Vibration": "vibration",
     "CheckCircle": "check_circle",
     "Error": "error",
     "Wifi": "wifi",

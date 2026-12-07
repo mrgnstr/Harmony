@@ -64,6 +64,25 @@ class NowPlayingViewModel @Inject constructor(
     }
     fun toggleNightcore() { viewModelScope.launch { settings.setNightcore(!nightcore.value) } }
 
+    val haptics: StateFlow<Boolean> = settings.haptics.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+    val hapticsIntensity: StateFlow<Float> = settings.hapticsIntensity.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 1f)
+    val hapticsMode: StateFlow<com.mrgnstr.harmony.core.playback.haptics.HapticsMode> =
+        settings.hapticsMode.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), com.mrgnstr.harmony.core.playback.haptics.HapticsMode.Beat)
+    val hapticsEngine: StateFlow<com.mrgnstr.harmony.core.playback.haptics.HapticsEngine> =
+        // The engine in use: the one picked, or the best this phone has.
+        settings.hapticsEngine.map { com.mrgnstr.harmony.core.playback.haptics.HapticsEngine.resolve(it) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), com.mrgnstr.harmony.core.playback.haptics.HapticsEngine.resolve(null))
+    val hapticsDelays: StateFlow<Map<String, Int>> = settings.hapticsDelays.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+    fun setHapticsDelay(output: String, ms: Int) { viewModelScope.launch { settings.setHapticsDelay(output, ms) } }
+    /** Definition for the engine in use. */
+    val hapticsDefinition: StateFlow<Float> = hapticsEngine.flatMapLatest { settings.hapticsDefinition(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), com.mrgnstr.harmony.core.playback.haptics.HapticAnalyzer.DEFAULT_DEFINITION)
+    fun setHapticsDefinition(v: Float) { viewModelScope.launch { settings.setHapticsDefinition(hapticsEngine.value, v) } }
+    fun toggleHaptics() { viewModelScope.launch { settings.setHaptics(!haptics.value) } }
+    fun setHapticsIntensity(v: Float) { viewModelScope.launch { settings.setHapticsIntensity(v) } }
+    fun setHapticsMode(m: com.mrgnstr.harmony.core.playback.haptics.HapticsMode) { viewModelScope.launch { settings.setHapticsMode(m) } }
+    fun setHapticsEngine(e: com.mrgnstr.harmony.core.playback.haptics.HapticsEngine) { viewModelScope.launch { settings.setHapticsEngine(e) } }
+
     /** Ticks only while the full player is on screen. */
     val progress: StateFlow<PlaybackProgress> = player.progress()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(2_000), PlaybackProgress())

@@ -50,6 +50,8 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // Phones only: LiteRT's x86_64 library (8 MB) is for the emulator, which runs debug builds.
+            ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
             // Without the release key (a fresh checkout) the debug key signs it, so it still builds and installs for testing.
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
@@ -67,7 +69,12 @@ android {
         buildConfig = true
     }
 
+    // Stored uncompressed: installed apps keep their APK, and LiteRT can read the model from it in place.
+    androidResources { noCompress += "tflite" }
+
     sourceSets["androidTest"].assets.srcDir("schemas")
+    // Beat This! references for BeatThisDeviceTest, when present (made by tools/beatthis/reference.py; see the test).
+    sourceSets["androidTest"].assets.srcDir("build/beatthis-assets")
 
     testOptions { unitTests.isReturnDefaultValues = true }
 }
@@ -108,6 +115,9 @@ dependencies {
 
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.session)
+
+    // Beat This! (core/tempo/BeatThis.kt), on the CPU.
+    implementation(libs.litert)
 
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)

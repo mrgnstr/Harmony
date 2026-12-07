@@ -38,8 +38,9 @@ import javax.inject.Singleton
         RadioStationEntity::class,
         AudioBookmarkEntity::class,
         PendingMutationEntity::class,
+        TempoEntity::class,
     ],
-    version = 13,
+    version = 15,
 )
 abstract class HarmonyDatabase : RoomDatabase() {
     abstract fun songDao(): SongDao
@@ -50,6 +51,7 @@ abstract class HarmonyDatabase : RoomDatabase() {
     abstract fun searchDao(): SearchDao
     abstract fun favouritesDao(): FavouritesDao
     abstract fun navidromeDao(): NavidromeDao
+    abstract fun tempoDao(): TempoDao
 }
 
 @Module
@@ -62,7 +64,7 @@ object DatabaseModule {
             .addMigrations(
                 MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
                 MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
-                MIGRATION_11_12, MIGRATION_12_13,
+                MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15,
             )
             .build()
 
@@ -89,6 +91,9 @@ object DatabaseModule {
 
     @Provides
     fun navidromeDao(db: HarmonyDatabase): NavidromeDao = db.navidromeDao()
+
+    @Provides
+    fun tempoDao(db: HarmonyDatabase): TempoDao = db.tempoDao()
 }
 
 /** v2: per-album artwork colours. */
@@ -289,5 +294,24 @@ val MIGRATION_11_12 = object : Migration(11, 12) {
 val MIGRATION_12_13 = object : Migration(12, 13) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE `queue_state` ADD COLUMN `sourceKind` TEXT")
+    }
+}
+
+/** v14: analysed tempo, tempo sections and beats per song (core/tempo), kept apart from `songs` so library sync never drops them. */
+val MIGRATION_13_14 = object : Migration(13, 14) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `song_tempo` (`songId` INTEGER NOT NULL, `bpm` REAL NOT NULL, `confidence` REAL NOT NULL, " +
+                "`firstBeatMs` INTEGER NOT NULL, `beats` BLOB NOT NULL, `sections` BLOB NOT NULL, `analyzedAtMs` INTEGER NOT NULL, " +
+                "`source` TEXT NOT NULL, " +
+                "PRIMARY KEY(`songId`))",
+        )
+    }
+}
+
+/** v15: the analysis version per tempo, so results of an older analysis are redone (v1's beats wobbled). */
+val MIGRATION_14_15 = object : Migration(14, 15) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `song_tempo` ADD COLUMN `version` INTEGER NOT NULL DEFAULT 1")
     }
 }

@@ -107,6 +107,10 @@ import com.mrgnstr.harmony.core.model.ShareLink
 import com.mrgnstr.harmony.core.model.DownloadQuality
 import com.mrgnstr.harmony.core.model.StreamQuality
 import com.mrgnstr.harmony.core.model.ThemeMode
+import com.mrgnstr.harmony.core.database.TempoCoverage
+import com.mrgnstr.harmony.core.tempo.TempoIndexService
+import com.mrgnstr.harmony.core.tempo.TempoIndexer
+import com.mrgnstr.harmony.core.tempo.TempoRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlin.math.roundToInt
@@ -121,7 +125,11 @@ class SettingsViewModel @Inject constructor(
     val navidrome: NavidromeRepository,
     val downloads: OfflineDownloadManager,
     private val scanner: MediaStoreScanner,
+    val tempoIndexer: TempoIndexer,
+    tempoRepository: TempoRepository,
 ) : ViewModel() {
+    val tempoCoverage: StateFlow<TempoCoverage> = tempoRepository.coverage
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TempoCoverage(0, 0))
     val libraryFilters: StateFlow<LibraryFilters> = settings.libraryFilters
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryFilters())
     val collapseBars: StateFlow<Boolean> = settings.collapseBarsOnScroll
@@ -455,6 +463,13 @@ fun SettingsRoute(
                     }
                 }
             }
+        }
+
+        item(key = "tempo-heading") {
+            SectionHeading("Tempo & Beats")
+        }
+        item(key = "tempo-card") {
+            TempoAnalysisCard(viewModel)
         }
 
         // 2. Streaming, Transcoding & ReplayGain Section
@@ -1085,6 +1100,71 @@ private fun <T> DropdownSettingRow(
                     onClick = { onSelect(opt); open = false },
                 )
             }
+        }
+    }
+}
+
+/**
+ * The library's tempo analysis: how much of it is done, and the button that runs the rest in the background (TempoIndexService,
+ * with its own notification), asking for the notification permission first where it isn't granted yet.
+ */
+@Composable
+private fun TempoAnalysisCard(viewModel: SettingsViewModel) {
+    val coverage by viewModel.tempoCoverage.collectAsStateWithLifecycle()
+    val state by viewModel.tempoIndexer.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val start = { TempoIndexService.start(context) }
+    val askThenStart = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { start() }
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+    ) {
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Analyse Library", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (state.running) {
+                            if (state.total == 0) "Finding songs…" else "${state.done} of ${state.total}" + (state.current?.let { " · $it" } ?: "")
+                        } else {
+                            "${coverage.analysed} of ${coverage.total} songs have a tempo"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                if (state.running) {
+                    OutlinedButton(onClick = { TempoIndexService.stop(context) }) { Text("Stop") }
+                } else {
+                    FilledTonalButton(
+                        enabled = coverage.analysed < coverage.total,
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= 33 &&
+                                ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                            ) askThenStart.launch(android.Manifest.permission.POST_NOTIFICATIONS) else start()
+                        },
+                    ) { Text(if (coverage.analysed > 0 && coverage.analysed < coverage.total) "Continue" else "Start") }
+                }
+            }
+            if (state.running) {
+                Spacer(Modifier.height(12.dp))
+                if (state.total == 0) LinearProgressIndicator(Modifier.fillMaxWidth())
+                else LinearProgressIndicator(progress = { state.done / state.total.toFloat() }, modifier = Modifier.fillMaxWidth())
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(
+                state.error?.let { "Stopped: $it. " }.orEmpty() +
+                    "Songs are analysed as they play, and downloaded ones from their files. This finds the rest in the background " +
+                    "(you can leave the app); server songs are fetched as small Opus copies, about 2 MB each.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

@@ -11,6 +11,8 @@ import com.mrgnstr.harmony.core.database.MIGRATION_9_10
 import com.mrgnstr.harmony.core.database.MIGRATION_10_11
 import com.mrgnstr.harmony.core.database.MIGRATION_11_12
 import com.mrgnstr.harmony.core.database.MIGRATION_12_13
+import com.mrgnstr.harmony.core.database.MIGRATION_13_14
+import com.mrgnstr.harmony.core.database.MIGRATION_14_15
 import com.mrgnstr.harmony.core.database.RecentSearchEntity
 import com.mrgnstr.harmony.core.database.SongEntity
 import com.mrgnstr.harmony.core.model.SearchQuery
@@ -92,7 +94,7 @@ class SearchDeviceTest {
                 old.execSQL("INSERT INTO favourite_artists VALUES ('Mili', 100)")
                 old.version = 9
             }
-            val upgraded = Room.databaseBuilder(context, HarmonyDatabase::class.java, name).addMigrations(MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13).build()
+            val upgraded = Room.databaseBuilder(context, HarmonyDatabase::class.java, name).addMigrations(MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15).build()
             try {
                 assertEquals(listOf(1L), upgraded.searchDao().songs(requireNotNull(SearchQuery.match("comp"))).first().map { it.id })
                 assertEquals(listOf("Mili"), upgraded.favouritesDao().observeArtistNames().first())

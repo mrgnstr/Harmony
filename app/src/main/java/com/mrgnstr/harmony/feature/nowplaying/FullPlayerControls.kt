@@ -1,6 +1,7 @@
 package com.mrgnstr.harmony.feature.nowplaying
 
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.ModalBottomSheet
@@ -234,6 +235,22 @@ internal fun FullPlayerControls(
                 val speed by vm.nightcoreSpeed.collectAsStateWithLifecycle()
                 NightcoreSheet(speed, vm::setNightcoreSpeed, onDismiss = { showSpeed = false })
             }
+            // Music as vibration; long-press for the engine, mode and strength.
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val hapticsSupported = remember { com.mrgnstr.harmony.core.playback.haptics.hapticsSupported(context) }
+            var showHaptics by remember { mutableStateOf(false) }
+            if (hapticsSupported) {
+                val haptics by vm.haptics.collectAsStateWithLifecycle()
+                val pulse = rememberFlourish(bounce = 0.3f)
+                ModeToggle(haptics, { pulse.play(); vm.toggleHaptics() }, Modifier.onLongPress { showHaptics = true }) { blend, tint ->
+                    // The phone shakes side to side once.
+                    SymbolIcon(
+                        Symbols.Vibration, "Haptics", tint = tint, blendMode = blend, weight = if (haptics) 600 else 400,
+                        modifier = Modifier.graphicsLayer { rotationZ = 12f * kotlin.math.sin(pulse.value.value * 3f * Math.PI.toFloat()) },
+                    )
+                }
+            }
+            if (hapticsSupported && showHaptics) HapticsSheet(vm, onDismiss = { showHaptics = false })
             val repeatKick = rememberRepeatKick()
             ModeToggle(queue.repeat != RepeatMode.Off, {
                 // Off -> all -> one -> off: the arrows swing round and trade places on the way on, and switching off is quiet.
@@ -387,6 +404,125 @@ private fun NightcoreSheet(stored: Float, onSpeed: (Float) -> Unit, onDismiss: (
 }
 
 private val SpeedRange = 0.5f..2f
+
+/** Haptics options: which engine (all three listed, those the phone lacks greyed out), what it follows, how hard, and the delay. */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun HapticsSheet(vm: NowPlayingViewModel, onDismiss: () -> Unit) = NowPlayingPopupTheme {
+    val on by vm.haptics.collectAsStateWithLifecycle()
+    val mode by vm.hapticsMode.collectAsStateWithLifecycle()
+    val engine by vm.hapticsEngine.collectAsStateWithLifecycle()
+    val stored by vm.hapticsIntensity.collectAsStateWithLifecycle()
+    var intensity by remember { mutableFloatStateOf(stored) }
+    val engines = com.mrgnstr.harmony.core.playback.haptics.HapticsEngine.entries
+    val available = remember { engines.associateWith { it.available() } }
+    val usingSystem = engine == com.mrgnstr.harmony.core.playback.haptics.HapticsEngine.System
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp).padding(bottom = 8.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                SymbolIcon(Symbols.Vibration, null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(10.dp))
+                Text("Haptics", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                androidx.compose.material3.Switch(checked = on, onCheckedChange = { vm.toggleHaptics() })
+            }
+            Spacer(Modifier.height(12.dp))
+            Text("Engine", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(6.dp))
+            Choice(engines, engine, vm::setHapticsEngine, enabled = { available[it] == true }) {
+                when (it) {
+                    com.mrgnstr.harmony.core.playback.haptics.HapticsEngine.System -> "Android"
+                    com.mrgnstr.harmony.core.playback.haptics.HapticsEngine.RichTap -> "RichTap"
+                    com.mrgnstr.harmony.core.playback.haptics.HapticsEngine.App -> "Amplitude"
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            if (!usingSystem) {
+                Text("Follow", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(6.dp))
+                Choice(com.mrgnstr.harmony.core.playback.haptics.HapticsMode.entries, mode, vm::setHapticsMode) {
+                    if (it == com.mrgnstr.harmony.core.playback.haptics.HapticsMode.Beat) "Beat" else "Bass"
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Strength", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                    Text("%d%%".format((intensity * 100).roundToInt()), style = MaterialTheme.typography.labelLarge)
+                }
+                androidx.compose.material3.Slider(
+                    value = intensity, onValueChange = { intensity = it }, onValueChangeFinished = { vm.setHapticsIntensity(intensity) },
+                    valueRange = 0.25f..2f,
+                )
+                // Bass: how much of the rumble comes through, from smooth and dense to only the swells (per engine).
+                if (mode == com.mrgnstr.harmony.core.playback.haptics.HapticsMode.Bass) {
+                    val storedDefinition by vm.hapticsDefinition.collectAsStateWithLifecycle()
+                    var definition by remember(storedDefinition) { mutableFloatStateOf(storedDefinition) }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Definition", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                        Text("%d%%".format((definition * 100).roundToInt()), style = MaterialTheme.typography.labelLarge)
+                    }
+                    androidx.compose.material3.Slider(
+                        value = definition, onValueChange = { definition = it }, onValueChangeFinished = { vm.setHapticsDefinition(definition) },
+                    )
+                    Row(Modifier.fillMaxWidth()) {
+                        Text("All the rumble", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                        Text("Only the swells", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+            // Sync: how late the sound is heard on this output (Bluetooth headphones buffer more than they report). The Android engine
+            // plays in the audio stream itself, so it needs none.
+            if (!usingSystem) {
+                            val context = androidx.compose.ui.platform.LocalContext.current
+                val output by remember(context) { com.mrgnstr.harmony.core.playback.haptics.hapticsOutputFlow(context) }
+                    .collectAsStateWithLifecycle(com.mrgnstr.harmony.core.playback.haptics.currentHapticsOutput(context))
+                val delays by vm.hapticsDelays.collectAsStateWithLifecycle()
+                val storedDelay = delays[output.key] ?: output.defaultDelayMs
+                var delay by remember(output.key, storedDelay) { mutableFloatStateOf(storedDelay.toFloat()) }
+                Spacer(Modifier.height(4.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (output.bluetooth) "Delay for ${output.label}" else "Delay",
+                        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f),
+                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                    Text("%d ms".format((delay / 10).roundToInt() * 10), style = MaterialTheme.typography.labelLarge)
+                }
+                androidx.compose.material3.Slider(
+                    value = delay, onValueChange = { delay = it }, onValueChangeFinished = { vm.setHapticsDelay(output.key, (delay / 10).roundToInt() * 10) },
+                    valueRange = 0f..500f,
+                )
+            }
+            Text(
+                when (engine) {
+                    com.mrgnstr.harmony.core.playback.haptics.HapticsEngine.System ->
+                        "Android's HapticGenerator turns the audio itself into vibration, in step with the speaker (not over Bluetooth). Its strength follows the system's media vibration setting."
+                    com.mrgnstr.harmony.core.playback.haptics.HapticsEngine.RichTap ->
+                        "The app follows the beat and the bass, and RichTap plays them with the motor's frequency following the bass notes."
+                    com.mrgnstr.harmony.core.playback.haptics.HapticsEngine.App ->
+                        "The app follows the beat and the bass and plays them as vibration strength alone."
+                } + buildString {
+                    if (available[com.mrgnstr.harmony.core.playback.haptics.HapticsEngine.System] != true) append(" This phone has no audio-coupled haptics for the Android engine.")
+                    if (available[com.mrgnstr.harmony.core.playback.haptics.HapticsEngine.RichTap] != true) append(" It has no RichTap.")
+                    if (!usingSystem) append(" Set the delay by ear for each pair of headphones.")
+                },
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun <T> Choice(options: List<T>, selected: T, onSelect: (T) -> Unit, enabled: (T) -> Boolean = { true }, label: (T) -> String) {
+    androidx.compose.material3.SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+        options.forEachIndexed { i, option ->
+            SegmentedButton(
+                selected = option == selected, onClick = { onSelect(option) }, enabled = enabled(option),
+                shape = androidx.compose.material3.SegmentedButtonDefaults.itemShape(i, options.size),
+            ) { Text(label(option)) }
+        }
+    }
+}
 
 /** Codec, layout and quality of the playing file, on a translucent pill over the blurred cover. */
 @Composable

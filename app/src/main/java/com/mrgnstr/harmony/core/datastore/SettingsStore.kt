@@ -181,6 +181,13 @@ class SettingsStore @Inject constructor(@ApplicationContext private val context:
     private val replayGainModeKey = stringPreferencesKey("replay_gain_mode")
     private val nightcoreKey = booleanPreferencesKey("nightcore")
     private val nightcoreSpeedKey = floatPreferencesKey("nightcore_speed")
+    private val hapticsKey = booleanPreferencesKey("haptics")
+    private val hapticsIntensityKey = floatPreferencesKey("haptics_intensity")
+    private val hapticsModeKey = stringPreferencesKey("haptics_mode")
+    private val hapticsEngineKey = stringPreferencesKey("haptics_engine")
+    private val hapticsDelaysKey = stringPreferencesKey("haptics_delays")
+    private val hapticsDefinitionKey = floatPreferencesKey("haptics_definition")
+    private val hapticsAmplitudeDefinitionKey = floatPreferencesKey("haptics_definition_amplitude")
     private val replayGainPreampKey = floatPreferencesKey("replay_gain_preamp_db")
     private val scrobbleKey = booleanPreferencesKey("scrobble_to_server")
     private val lastFmInfoKey = booleanPreferencesKey("last_fm_info")
@@ -245,6 +252,52 @@ class SettingsStore @Inject constructor(@ApplicationContext private val context:
     suspend fun setNightcoreSpeed(speed: Float) {
         context.settingsDataStore.edit { it[nightcoreSpeedKey] = speed }
     }
+
+    /** Music as vibration (see core/playback/haptics). */
+    val haptics: Flow<Boolean> = context.settingsDataStore.data.map { it[hapticsKey] == true }
+    suspend fun setHaptics(on: Boolean) { context.settingsDataStore.edit { it[hapticsKey] = on } }
+
+    /** Gain on the app engine's amplitude, 0.25-2. */
+    val hapticsIntensity: Flow<Float> = context.settingsDataStore.data.map { it[hapticsIntensityKey] ?: 1f }
+    suspend fun setHapticsIntensity(v: Float) { context.settingsDataStore.edit { it[hapticsIntensityKey] = v } }
+
+    val hapticsMode: Flow<com.mrgnstr.harmony.core.playback.haptics.HapticsMode> = context.settingsDataStore.data.map { prefs ->
+        prefs[hapticsModeKey]?.let { s -> com.mrgnstr.harmony.core.playback.haptics.HapticsMode.entries.firstOrNull { it.name == s } }
+            ?: com.mrgnstr.harmony.core.playback.haptics.HapticsMode.Beat
+    }
+    suspend fun setHapticsMode(mode: com.mrgnstr.harmony.core.playback.haptics.HapticsMode) { context.settingsDataStore.edit { it[hapticsModeKey] = mode.name } }
+
+    /**
+     * Bass mode's Definition, per engine (RichTap's frequency-following buzz and plain amplitude feel different at the same value):
+     * 0 = all the rumble, smooth; 1 = only the stronger bass, with gaps (see HapticAnalyzer.rumbleLevel).
+     */
+    fun hapticsDefinition(engine: com.mrgnstr.harmony.core.playback.haptics.HapticsEngine): Flow<Float> = context.settingsDataStore.data.map {
+        if (engine == com.mrgnstr.harmony.core.playback.haptics.HapticsEngine.RichTap) {
+            it[hapticsDefinitionKey] ?: com.mrgnstr.harmony.core.playback.haptics.HapticAnalyzer.DEFAULT_DEFINITION
+        } else {
+            it[hapticsAmplitudeDefinitionKey] ?: com.mrgnstr.harmony.core.playback.haptics.HapticAnalyzer.DEFAULT_AMPLITUDE_DEFINITION
+        }
+    }
+    suspend fun setHapticsDefinition(engine: com.mrgnstr.harmony.core.playback.haptics.HapticsEngine, v: Float) {
+        context.settingsDataStore.edit {
+            it[if (engine == com.mrgnstr.harmony.core.playback.haptics.HapticsEngine.RichTap) hapticsDefinitionKey else hapticsAmplitudeDefinitionKey] = v
+        }
+    }
+
+    /** Haptics delay per output (see HapticsOutput), in ms. */
+    val hapticsDelays: Flow<Map<String, Int>> = context.settingsDataStore.data.map { com.mrgnstr.harmony.core.playback.haptics.decodeHapticDelays(it[hapticsDelaysKey]) }
+    suspend fun setHapticsDelay(output: String, ms: Int) {
+        context.settingsDataStore.edit {
+            val m = com.mrgnstr.harmony.core.playback.haptics.decodeHapticDelays(it[hapticsDelaysKey]) + (output to ms)
+            it[hapticsDelaysKey] = com.mrgnstr.harmony.core.playback.haptics.encodeHapticDelays(m)
+        }
+    }
+
+    /** The engine picked in the haptics sheet; null until then (the best the phone has, see HapticsEngine.resolve). */
+    val hapticsEngine: Flow<com.mrgnstr.harmony.core.playback.haptics.HapticsEngine?> = context.settingsDataStore.data.map { prefs ->
+        prefs[hapticsEngineKey]?.let { s -> com.mrgnstr.harmony.core.playback.haptics.HapticsEngine.entries.firstOrNull { it.name == s } }
+    }
+    suspend fun setHapticsEngine(engine: com.mrgnstr.harmony.core.playback.haptics.HapticsEngine) { context.settingsDataStore.edit { it[hapticsEngineKey] = engine.name } }
 
     val replayGainMode: Flow<ReplayGainMode> = context.settingsDataStore.data.map { prefs ->
         prefs[replayGainModeKey]?.let { s -> ReplayGainMode.entries.firstOrNull { it.name == s } } ?: ReplayGainMode.Smart
