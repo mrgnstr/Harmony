@@ -232,8 +232,9 @@ class PlaybackService : MediaSessionService() {
         }
 
         scope.launch {
-            combine(settings.haptics, settings.hapticsEngine, settings.hapticsMode, settings.hapticsIntensity) { on, engine, mode, gain ->
-                HapticsConfig(on, engine, mode, gain)
+            // A hidden haptics button switches haptics off too (as nightcore), so they can't stay on with no way to stop them.
+            combine(settings.haptics, settings.showHaptics, settings.hapticsEngine, settings.hapticsMode, settings.hapticsIntensity) { on, shown, engine, mode, gain ->
+                HapticsConfig(on && shown, engine, mode, gain)
             }
                 .collect { applyHaptics(player, it) }
         }

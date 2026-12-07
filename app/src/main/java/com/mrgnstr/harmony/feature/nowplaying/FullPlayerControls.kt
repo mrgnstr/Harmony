@@ -20,6 +20,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -209,63 +210,75 @@ internal fun FullPlayerControls(
             }
         }
 
-        // Modes & overlays: Lyrics, Shuffle, Nightcore, Repeat, Queue
+        // Modes & overlays: Lyrics, Queue, Shuffle, Repeat, then the optional Nightcore and Haptics.
         val shuffleFlip = rememberFlourish(bounce = 0.8f)
-        Row(hide.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally)) {
-            val lyricsKick = rememberLyricsKick()
-            ModeToggle(panel.panel == NowPlayingPanel.Lyrics, { lyricsKick.play(); scope.launch { panel.toggle(NowPlayingPanel.Lyrics) } }) { blend, tint ->
-                LyricsIcon(blend, tint, filled = panel.panel == NowPlayingPanel.Lyrics, kick = lyricsKick)
-            }
-            ModeToggle(queue.shuffled, { shuffleFlip.play(); vm.toggleShuffle() }) { blend, tint ->
-                // The crossing arrows flip over like a card.
-                SymbolIcon(
-                    Symbols.Shuffle, "Shuffle", tint = tint, blendMode = blend, weight = if (queue.shuffled) 600 else 400,
-                    modifier = Modifier.graphicsLayer { rotationX = 360f * shuffleFlip.value.value; cameraDistance = 12f * density },
-                )
-            }
-            val nightcore by vm.nightcore.collectAsStateWithLifecycle()
-            val showNightcore by vm.showNightcore.collectAsStateWithLifecycle()
-            var showSpeed by remember { mutableStateOf(false) }
-            if (showNightcore) Box {
-                val kick = rememberNightcoreKick()
-                ModeToggle(nightcore, { kick.play(); vm.toggleNightcore() }, Modifier.onLongPress { showSpeed = true }) { blend, tint ->
-                    NightcoreIcon(blend, tint, weight = if (nightcore) 600 else 400, filled = nightcore, kick = kick)
+        val nightcore by vm.nightcore.collectAsStateWithLifecycle()
+        val showNightcore by vm.showNightcore.collectAsStateWithLifecycle()
+        var showSpeed by remember { mutableStateOf(false) }
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val hapticsSupported = remember { com.mrgnstr.harmony.core.playback.haptics.hapticsSupported(context) }
+        val showHapticsButton = hapticsSupported && vm.showHaptics.collectAsStateWithLifecycle().value
+        var showHaptics by remember { mutableStateOf(false) }
+        val buttons = 4 + (if (showNightcore) 1 else 0) + (if (showHapticsButton) 1 else 0)
+        BoxWithConstraints(hide.fillMaxWidth()) {
+            // A row that never squishes its buttons: the gaps give way first (14 dp down to 4), then the buttons drop their
+            // 48 dp touch frame and stand at their own 40 dp.
+            val gap = ((maxWidth - ModeButtonFrame * buttons) / (buttons - 1)).coerceIn(ModeGapMin, ModeGapMax)
+            val compact = ModeButtonFrame * buttons + ModeGapMin * (buttons - 1) > maxWidth
+            CompositionLocalProvider(
+                androidx.compose.material3.LocalMinimumInteractiveComponentSize provides
+                    if (compact) 0.dp else androidx.compose.material3.LocalMinimumInteractiveComponentSize.current,
+            ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally)) {
+                    val lyricsKick = rememberLyricsKick()
+                    ModeToggle(panel.panel == NowPlayingPanel.Lyrics, { lyricsKick.play(); scope.launch { panel.toggle(NowPlayingPanel.Lyrics) } }) { blend, tint ->
+                        LyricsIcon(blend, tint, filled = panel.panel == NowPlayingPanel.Lyrics, kick = lyricsKick)
+                    }
+                    val queueKick = rememberQueueKick()
+                    ModeToggle(showQueue, { queueKick.play(); showQueue = true }) { blend, tint ->
+                        QueueIcon(blend, tint, queueKick)
+                    }
+                    ModeToggle(queue.shuffled, { shuffleFlip.play(); vm.toggleShuffle() }) { blend, tint ->
+                        // The crossing arrows flip over like a card.
+                        SymbolIcon(
+                            Symbols.Shuffle, "Shuffle", tint = tint, blendMode = blend, weight = if (queue.shuffled) 600 else 400,
+                            modifier = Modifier.graphicsLayer { rotationX = 360f * shuffleFlip.value.value; cameraDistance = 12f * density },
+                        )
+                    }
+                    val repeatKick = rememberRepeatKick()
+                    ModeToggle(queue.repeat != RepeatMode.Off, {
+                        // Off -> all -> one -> off: the arrows swing round and trade places on the way on, and switching off is quiet.
+                        if (queue.repeat != RepeatMode.One) repeatKick.play()
+                        vm.cycleRepeat()
+                    }) { blend, tint ->
+                        RepeatIcon(blend, tint, weight = if (queue.repeat != RepeatMode.Off) 600 else 400, mode = queue.repeat, kick = repeatKick)
+                    }
+                    if (showNightcore) Box {
+                        val kick = rememberNightcoreKick()
+                        ModeToggle(nightcore, { kick.play(); vm.toggleNightcore() }, Modifier.onLongPress { showSpeed = true }) { blend, tint ->
+                            NightcoreIcon(blend, tint, weight = if (nightcore) 600 else 400, filled = nightcore, kick = kick)
+                        }
+                    }
+                    // Music as vibration; long-press for the engine, mode and strength.
+                    if (showHapticsButton) {
+                        val haptics by vm.haptics.collectAsStateWithLifecycle()
+                        val pulse = rememberFlourish(bounce = 0.3f)
+                        ModeToggle(haptics, { pulse.play(); vm.toggleHaptics() }, Modifier.onLongPress { showHaptics = true }) { blend, tint ->
+                            // The phone shakes side to side once.
+                            SymbolIcon(
+                                Symbols.Vibration, "Haptics", tint = tint, blendMode = blend, weight = if (haptics) 600 else 400,
+                                modifier = Modifier.graphicsLayer { rotationZ = 12f * kotlin.math.sin(pulse.value.value * 3f * Math.PI.toFloat()) },
+                            )
+                        }
+                    }
                 }
-            }
-            if (showNightcore && showSpeed) {
-                val speed by vm.nightcoreSpeed.collectAsStateWithLifecycle()
-                NightcoreSheet(speed, vm::setNightcoreSpeed, onDismiss = { showSpeed = false })
-            }
-            // Music as vibration; long-press for the engine, mode and strength.
-            val context = androidx.compose.ui.platform.LocalContext.current
-            val hapticsSupported = remember { com.mrgnstr.harmony.core.playback.haptics.hapticsSupported(context) }
-            var showHaptics by remember { mutableStateOf(false) }
-            if (hapticsSupported) {
-                val haptics by vm.haptics.collectAsStateWithLifecycle()
-                val pulse = rememberFlourish(bounce = 0.3f)
-                ModeToggle(haptics, { pulse.play(); vm.toggleHaptics() }, Modifier.onLongPress { showHaptics = true }) { blend, tint ->
-                    // The phone shakes side to side once.
-                    SymbolIcon(
-                        Symbols.Vibration, "Haptics", tint = tint, blendMode = blend, weight = if (haptics) 600 else 400,
-                        modifier = Modifier.graphicsLayer { rotationZ = 12f * kotlin.math.sin(pulse.value.value * 3f * Math.PI.toFloat()) },
-                    )
-                }
-            }
-            if (hapticsSupported && showHaptics) HapticsSheet(vm, onDismiss = { showHaptics = false })
-            val repeatKick = rememberRepeatKick()
-            ModeToggle(queue.repeat != RepeatMode.Off, {
-                // Off -> all -> one -> off: the arrows swing round and trade places on the way on, and switching off is quiet.
-                if (queue.repeat != RepeatMode.One) repeatKick.play()
-                vm.cycleRepeat()
-            }) { blend, tint ->
-                RepeatIcon(blend, tint, weight = if (queue.repeat != RepeatMode.Off) 600 else 400, mode = queue.repeat, kick = repeatKick)
-            }
-            val queueKick = rememberQueueKick()
-            ModeToggle(showQueue, { queueKick.play(); showQueue = true }) { blend, tint ->
-                QueueIcon(blend, tint, queueKick)
             }
         }
-
+        if (showNightcore && showSpeed) {
+            val speed by vm.nightcoreSpeed.collectAsStateWithLifecycle()
+            NightcoreSheet(speed, vm::setNightcoreSpeed, onDismiss = { showSpeed = false })
+        }
+        if (showHapticsButton && showHaptics) HapticsSheet(vm, onDismiss = { showHaptics = false })
         if (showQueue) NowPlayingPopupTheme {
             QueueModalSheet(
                 queue = queue,
@@ -668,6 +681,11 @@ private fun WaveTrack(fraction: () -> Float, amplitude: State<Float>, speedDp: S
         drawRoundRect(colors.accent, Offset(hx - w / 2, (size.height - h) / 2), Size(w, h), CornerRadius(w / 2))
     }
 }
+
+/** The mode buttons' room each: 40 dp, framed to a 48 dp touch target. */
+private val ModeButtonFrame = 48.dp
+private val ModeGapMax = 14.dp
+private val ModeGapMin = 4.dp
 
 /** How fast the wave travels, in dp per second, for a song with no tempo (not analysed yet, or no steady beat). */
 private const val WaveSpeedDp = 36f

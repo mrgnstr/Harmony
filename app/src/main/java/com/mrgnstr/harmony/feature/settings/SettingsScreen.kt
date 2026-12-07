@@ -141,6 +141,9 @@ class SettingsViewModel @Inject constructor(
     val showNightcore: StateFlow<Boolean> = settings.showNightcore
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
     fun setShowNightcore(on: Boolean) { viewModelScope.launch { settings.setShowNightcore(on) } }
+    val showHaptics: StateFlow<Boolean> = settings.showHaptics
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+    fun setShowHaptics(on: Boolean) { viewModelScope.launch { settings.setShowHaptics(on) } }
     val alwaysDark: StateFlow<Boolean> = settings.nowPlayingAlwaysDark
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
     fun setAlwaysDark(on: Boolean) { viewModelScope.launch { settings.setNowPlayingAlwaysDark(on) } }
@@ -256,6 +259,7 @@ fun SettingsRoute(
     val collapseBars by viewModel.collapseBars.collectAsStateWithLifecycle()
     val showAudioInfo by viewModel.showAudioInfo.collectAsStateWithLifecycle()
     val showNightcore by viewModel.showNightcore.collectAsStateWithLifecycle()
+    val showHaptics by viewModel.showHaptics.collectAsStateWithLifecycle()
     val libraryFilters by viewModel.libraryFilters.collectAsStateWithLifecycle()
     var showLocalFoldersSheet by remember { mutableStateOf(false) }
 
@@ -761,6 +765,12 @@ fun SettingsRoute(
                         subtitle = "Plays songs faster with a higher pitch, like a sped-up record. Long-press the button to set the speed",
                         checked = showNightcore,
                         onCheckedChange = viewModel::setShowNightcore,
+                    )
+                    if (remember { com.mrgnstr.harmony.core.playback.haptics.hapticsSupported(context) }) SwitchSettingRow(
+                        title = "Haptics Button in Now Playing",
+                        subtitle = "Feel the music as vibration. Long-press the button for the mode and strength",
+                        checked = showHaptics,
+                        onCheckedChange = viewModel::setShowHaptics,
                     )
                     SwitchSettingRow(
                         title = "Classic Now Playing",

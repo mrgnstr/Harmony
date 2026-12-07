@@ -127,6 +127,13 @@ class SettingsStore @Inject constructor(@ApplicationContext private val context:
 
     suspend fun setShowNightcore(on: Boolean) { context.settingsDataStore.edit { it[showNightcoreKey] = on } }
 
+    private val showHapticsKey = booleanPreferencesKey("show_haptics")
+
+    /** The haptics button in full-screen Now Playing. Off by default; while it is off haptics do not play either, so they cannot stay on unseen. */
+    val showHaptics: Flow<Boolean> = context.settingsDataStore.data.map { it[showHapticsKey] ?: false }
+
+    suspend fun setShowHaptics(on: Boolean) { context.settingsDataStore.edit { it[showHapticsKey] = on } }
+
     private val lyricsPriorityKey = stringPreferencesKey("lyrics_priority")
 
     /** Lyrics files beside a song or the lyrics in its tags first (files by default: they carry word timing and voices). */
