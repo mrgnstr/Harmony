@@ -1,6 +1,7 @@
 package com.mrgnstr.harmony.feature.library
 
 import com.mrgnstr.harmony.core.designsystem.components.TileGrid
+import com.mrgnstr.harmony.core.designsystem.PageTopGap
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -52,7 +53,7 @@ import java.io.File
 
 /** Room under the list for the floating tab bar and the mini player. */
 @Composable
-internal fun listPadding() = LocalSideInsets.current.padding(top = LocalTopBarInset.current + 16.dp, bottom = LocalBottomBarInset.current + 16.dp)
+internal fun listPadding() = LocalSideInsets.current.padding(top = LocalTopBarInset.current + PageTopGap, bottom = LocalBottomBarInset.current + 16.dp)
 
 
 /** An empty tab: a spinner while the first scan is still running, otherwise [title] and [message]. */

@@ -2,6 +2,7 @@
 package com.mrgnstr.harmony.feature.artist
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import com.mrgnstr.harmony.core.designsystem.PageTopGap
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
@@ -270,7 +271,7 @@ fun ArtistSongsRoute(
     val state by viewModel.state.collectAsStateWithLifecycle()
     PageColorSource(state.accent?.let { ColorSource.Seed(it) })
     TopBarScaffold("Top Songs", subtitle = name, onBack = onBack) {
-        LazyColumn(contentPadding = LocalSideInsets.current.padding(top = LocalTopBarInset.current, bottom = LocalBottomBarInset.current + 24.dp)) {
+        LazyColumn(contentPadding = LocalSideInsets.current.padding(top = LocalTopBarInset.current + PageTopGap, bottom = LocalBottomBarInset.current + 24.dp)) {
             itemsIndexed(state.rankedSongs, key = { _, song -> song.id }) { i, song -> ArtistSongRow(song, song.id == state.playingId, { viewModel.play(state.rankedSongs, i) }, viewModel) }
         }
     }
@@ -286,7 +287,7 @@ fun ArtistInfoRoute(
     PageColorSource(state.accent?.let { ColorSource.Seed(it) })
     TopBarScaffold(name, onBack = onBack) {
         val uriHandler = LocalUriHandler.current
-        LazyColumn(contentPadding = LocalSideInsets.current.padding(horizontal = 20.dp, top = LocalTopBarInset.current + 16.dp, bottom = LocalBottomBarInset.current + 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyColumn(contentPadding = LocalSideInsets.current.padding(horizontal = 20.dp, top = LocalTopBarInset.current + PageTopGap, bottom = LocalBottomBarInset.current + 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             val years = state.songs.map { it.year }.filter { it > 0 }
             val minutes = state.songs.sumOf { it.durationMs } / 60_000
             // Short facts sit two to a row; the long ones get a full row under them.

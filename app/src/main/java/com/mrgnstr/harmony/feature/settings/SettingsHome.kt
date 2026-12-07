@@ -3,6 +3,7 @@
 package com.mrgnstr.harmony.feature.settings
 
 import android.text.format.DateUtils
+import com.mrgnstr.harmony.core.designsystem.components.PageScaffold
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -35,7 +36,6 @@ import com.mrgnstr.harmony.BuildConfig
 import com.mrgnstr.harmony.core.data.SyncState
 import com.mrgnstr.harmony.core.debug.DebugOptions
 import com.mrgnstr.harmony.core.designsystem.components.NavidromeConnectSheet
-import com.mrgnstr.harmony.core.designsystem.components.PageScaffold
 import com.mrgnstr.harmony.core.designsystem.icons.SymbolIcon
 import com.mrgnstr.harmony.core.designsystem.icons.Symbols
 import com.mrgnstr.harmony.core.model.AccentColor

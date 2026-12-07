@@ -3,6 +3,7 @@
 package com.mrgnstr.harmony.feature.settings
 
 import androidx.compose.foundation.layout.Arrangement
+import com.mrgnstr.harmony.core.designsystem.components.PageScaffold
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,7 +25,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mrgnstr.harmony.core.designsystem.components.NavidromeConnectSheet
-import com.mrgnstr.harmony.core.designsystem.components.PageScaffold
 import com.mrgnstr.harmony.core.designsystem.icons.SymbolIcon
 import com.mrgnstr.harmony.core.designsystem.icons.Symbols
 

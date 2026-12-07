@@ -134,6 +134,9 @@ class SettingsViewModel @Inject constructor(
     val tempoIndexer: TempoIndexer,
     tempoRepository: TempoRepository,
 ) : ViewModel() {
+    /** Whether the stored settings have been read: until then every flow below holds its default, which pages must not show. */
+    val ready: StateFlow<Boolean> = settings.themeMode.map { true }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
     val tempoCoverage: StateFlow<TempoCoverage> = tempoRepository.coverage
         .stateIn(viewModelScope, SharingStarted.Eagerly, TempoCoverage(0, 0))
     val libraryFilters: StateFlow<LibraryFilters> = settings.libraryFilters

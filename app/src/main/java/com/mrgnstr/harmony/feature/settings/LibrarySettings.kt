@@ -1,6 +1,7 @@
 package com.mrgnstr.harmony.feature.settings
 
 import android.os.Build
+import com.mrgnstr.harmony.core.designsystem.components.PageScaffold
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,7 +28,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mrgnstr.harmony.BuildConfig
 import com.mrgnstr.harmony.core.debug.DebugOptions
 import com.mrgnstr.harmony.core.designsystem.LocalVisualTier
-import com.mrgnstr.harmony.core.designsystem.components.PageScaffold
 import com.mrgnstr.harmony.core.designsystem.icons.Symbols
 import com.mrgnstr.harmony.core.model.DownloadQuality
 import com.mrgnstr.harmony.core.model.LibrarySourceMode

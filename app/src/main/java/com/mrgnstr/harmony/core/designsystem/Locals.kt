@@ -43,6 +43,9 @@ fun liveCoverBlur(minSdk: Int = Build.VERSION_CODES.S): Boolean = Build.VERSION.
 /** The expanded top bar's height ([TopBarScaffold]): the page scrolls under the bar, so its content pads its first item with this. */
 val LocalTopBarInset = compositionLocalOf { 0.dp }
 
+/** The gap between a page's top bar and its first item, on every page with a top bar: lists, grids, cards and settings alike. */
+val PageTopGap = 16.dp
+
 /**
  * How far the top bar collapses ([TopBarScaffold]). The page is laid out that much taller than the screen and slid up as the bar
  * collapses, so while the bar is expanded the page's bottom edge is this far below the screen's.

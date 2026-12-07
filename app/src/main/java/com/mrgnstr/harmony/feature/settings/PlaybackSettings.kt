@@ -3,6 +3,7 @@
 package com.mrgnstr.harmony.feature.settings
 
 import androidx.compose.foundation.layout.Column
+import com.mrgnstr.harmony.core.designsystem.components.PageScaffold
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
@@ -17,7 +18,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.mrgnstr.harmony.core.designsystem.components.PageScaffold
 import com.mrgnstr.harmony.core.model.ReplayGainMode
 import com.mrgnstr.harmony.core.playback.haptics.HapticsEngine
 import com.mrgnstr.harmony.core.playback.haptics.HapticsMode

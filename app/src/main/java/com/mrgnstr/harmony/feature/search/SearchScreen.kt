@@ -6,6 +6,7 @@
 package com.mrgnstr.harmony.feature.search
 
 import com.mrgnstr.harmony.core.playback.QueueSourceKind
+import com.mrgnstr.harmony.core.designsystem.PageTopGap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
@@ -396,7 +397,7 @@ fun SearchRoute(
                     LazyColumn(
                         Modifier.fillMaxSize(),
                         contentPadding = sides.padding(
-                            top = LocalTopBarInset.current + 8.dp,
+                            top = LocalTopBarInset.current + PageTopGap,
                             bottom = LocalBottomBarInset.current + 24.dp,
                         ),
                     ) {
@@ -469,7 +470,7 @@ fun SearchRoute(
             LazyColumn(
                 Modifier.fillMaxSize(),
                 contentPadding = LocalSideInsets.current.padding(
-                    top = LocalTopBarInset.current + 8.dp,
+                    top = LocalTopBarInset.current + PageTopGap,
                     bottom = LocalBottomBarInset.current + 24.dp,
                 ),
             ) {

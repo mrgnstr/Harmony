@@ -221,6 +221,9 @@ internal fun rememberBackProgress(): State<Float?> {
 @Composable
 private fun Shell(nav: TabNavigator, openPlayer: Int, schemes: SchemeFactory, dark: Boolean, tabBarSide: TabBarSide) {
     val app = hiltViewModel<AppViewModel>()
+    // Settings' view model is the activity's (its layer has no per-page stores): made here, at launch, its flows have read the stored
+    // settings long before Settings can open, so its pages never show the defaults first.
+    hiltViewModel<com.mrgnstr.harmony.feature.settings.SettingsViewModel>()
     NotificationPermissionEffect()
     val tier = androidx.compose.runtime.rememberUpdatedState(com.mrgnstr.harmony.core.designsystem.LocalVisualTier.current)
     // The entry lambdas below are remembered: read the factory and the dark flag through states, or pages keep the old accent / theme mode.

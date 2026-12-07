@@ -1,7 +1,13 @@
 package com.mrgnstr.harmony.feature.settings
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 /** The pages of Settings: the top page lists the categories, each opens its own page (Music Vibration from Playback). */
 enum class SettingsPage(val title: String) {
@@ -30,6 +36,12 @@ fun SettingsRoute(
     onOpenGallery: () -> Unit,
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
+    // Before the stored values arrive the flows hold their defaults (a cold start with Settings opened at once): show nothing
+    // rather than switches and summaries that then jump to the real values (an empty page, not a see-through one).
+    if (!viewModel.ready.collectAsStateWithLifecycle().value) {
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface))
+        return
+    }
     when (page) {
         SettingsPage.Home -> SettingsHome(viewModel, onOpen, onBack)
         SettingsPage.Server -> ServerSettings(viewModel, onBack)

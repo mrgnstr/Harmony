@@ -1,6 +1,7 @@
 package com.mrgnstr.harmony.core.designsystem.components
 
 import androidx.compose.foundation.layout.PaddingValues
+import com.mrgnstr.harmony.core.designsystem.PageTopGap
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.lazy.LazyColumn
@@ -32,7 +33,7 @@ fun PageScaffold(
         LazyColumn(
             Modifier.fillMaxSize(),
             state = listState,
-            contentPadding = LocalSideInsets.current.padding(top = LocalTopBarInset.current, bottom = LocalBottomBarInset.current + 16.dp),
+            contentPadding = LocalSideInsets.current.padding(top = LocalTopBarInset.current + PageTopGap, bottom = LocalBottomBarInset.current + 16.dp),
             content = content,
         )
     }

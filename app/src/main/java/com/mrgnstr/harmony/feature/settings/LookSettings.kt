@@ -1,6 +1,7 @@
 package com.mrgnstr.harmony.feature.settings
 
 import android.os.Build
+import com.mrgnstr.harmony.core.designsystem.components.PageScaffold
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -15,7 +16,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mrgnstr.harmony.core.appicon.AppIcon
 import com.mrgnstr.harmony.core.designsystem.LocalWindowLayout
-import com.mrgnstr.harmony.core.designsystem.components.PageScaffold
 import com.mrgnstr.harmony.core.model.AccentColor
 import com.mrgnstr.harmony.core.model.BlurMode
 import com.mrgnstr.harmony.core.model.LyricsPriority

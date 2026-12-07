@@ -1,6 +1,7 @@
 package com.mrgnstr.harmony.core.designsystem.components
 
 import androidx.compose.foundation.layout.*
+import com.mrgnstr.harmony.core.designsystem.PageTopGap
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -22,7 +23,7 @@ fun TileGrid(itemCount: Int, labelOf: (Int) -> String? = { null }, content: Lazy
         val columns = gridColumns(maxWidth - sides.left - sides.right)
         val grid = rememberLazyGridState()
         LazyVerticalGrid(
-            GridCells.Fixed(columns), Modifier.fillMaxSize(), grid, contentPadding = LocalSideInsets.current.padding(top = LocalTopBarInset.current + 16.dp, bottom = LocalBottomBarInset.current + 16.dp),
+            GridCells.Fixed(columns), Modifier.fillMaxSize(), grid, contentPadding = LocalSideInsets.current.padding(top = LocalTopBarInset.current + PageTopGap, bottom = LocalBottomBarInset.current + 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) { content(columns) }
         // The page box starts above the collapsed bar (it is slid up with it), so the track starts below the expanded height.
