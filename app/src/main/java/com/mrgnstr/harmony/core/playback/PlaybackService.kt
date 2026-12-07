@@ -321,9 +321,10 @@ class PlaybackService : MediaSessionService() {
 
     /**
      * The song that just started gets its tempo now if it has none, so anything that needs it has it within a second or few:
-     * a local or downloaded file is always analysed (it costs only a moment of the CPU); a streamed song only when Beat mode needs
-     * it now (the server's ~2 MB Opus copy), otherwise it is analysed as it plays through (onSongHeard), at no cost. Beat mode
-     * then knocks on its beats, and doesn't knock until they are there.
+     * a local or downloaded file is always analysed (it costs only a moment of the CPU); a streamed song (the server's ~2 MB Opus
+     * copy) on an unmetered network, or when Beat mode needs it now; otherwise (mobile data) it is analysed as it plays through
+     * (onSongHeard), at no cost. Beat mode then knocks on its beats, and doesn't knock until they are there; the Now Playing wave
+     * keeps time with them.
      */
     private fun loadSongBeats(player: ExoPlayer) {
         hapticTimeline.songBeats = null
@@ -333,7 +334,7 @@ class PlaybackService : MediaSessionService() {
         val songId = item.mediaId.toLongOrNull() ?: return
         val beatMode = hapticDriver?.running == true && hapticMode == HapticsMode.Beat
         songBeatsJob = scope.launch {
-            val tempo = tempoIndexer.analyseNow(songId, fetch = beatMode) ?: return@launch
+            val tempo = tempoIndexer.analyseNow(songId, fetch = beatMode || network.isUnmetered()) ?: return@launch
             if (tempo.bpm <= 0f || player.currentMediaItem?.mediaId != item.mediaId || hapticDriver?.running != true) return@launch
             hapticTimeline.songBeats = com.mrgnstr.harmony.core.playback.haptics.HapticTimeline.SongBeats(songId, tempo.beatsMs)
             syncSongOffset(player)

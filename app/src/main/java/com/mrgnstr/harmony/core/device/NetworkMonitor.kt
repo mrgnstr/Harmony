@@ -28,6 +28,13 @@ class NetworkMonitor @Inject constructor(@ApplicationContext context: Context) {
         }
     }
 
+    /** Whether the connection now is one the user doesn't pay for by the megabyte (Wi-Fi, Ethernet; not a metered hotspot). */
+    fun isUnmetered(): Boolean {
+        val cm = connectivity ?: return false
+        val caps = runCatching { cm.getNetworkCapabilities(cm.activeNetwork) }.getOrNull() ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }
+
     private fun current(): Boolean {
         val cm = connectivity ?: return true
         val caps = runCatching { cm.getNetworkCapabilities(cm.activeNetwork) }.getOrNull() ?: return false

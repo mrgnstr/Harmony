@@ -17,6 +17,17 @@ class Tempo(val bpm: Float, val confidence: Float, val beatsMs: IntArray, val se
     /** The tempo at [ms] into the song. */
     fun bpmAt(ms: Int): Float = sections.lastOrNull { it.startMs <= ms }?.bpm ?: bpm
 
+    /** Steady enough to keep time with: a beat, and at least half the gaps between beats even. */
+    val isSteady: Boolean get() = bpm > 0f && confidence >= 0.5f
+
+    /**
+     * For an animation keeping time with the song: how many beats one of its cycles spans (½, 1, 2 or 4), the one closest to
+     * [cycleMs], its untimed pace, so a fast song doesn't make it frantic nor a slow one sluggish. From the main tempo, so it
+     * stays put through the song.
+     */
+    fun beatsPerCycle(cycleMs: Float): Float =
+        listOf(0.5f, 1f, 2f, 4f).minBy { abs(kotlin.math.ln(60_000f / bpm * it / cycleMs)) }
+
     override fun toString() = "Tempo(%.1f BPM, confidence %.2f, %d beats from %d ms%s)".format(
         bpm, confidence, beatsMs.size, firstBeatMs,
         if (sections.size > 1) ", sections " + sections.joinToString { "%.1fs:%.1f".format(it.startMs / 1000f, it.bpm) } else "",

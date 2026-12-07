@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -166,7 +167,10 @@ fun AlbumTile(
     }
 }
 
-/** A song row: thumbnail, title / subtitle, overflow button, and long-press / overflow centered context menu. [playing] tints the title. */
+/**
+ * A song row: thumbnail, title / subtitle, overflow button, and long-press / overflow centered context menu. [playing] tints the title
+ * and puts the playing bars over the thumbnail.
+ */
 @Composable
 fun SongRow(
     song: Song,
@@ -198,7 +202,18 @@ fun SongRow(
         titleColor = if (playing) MaterialTheme.colorScheme.primary else Color.Unspecified,
         onLongClick = openMenu,
         dimmed = LocalOfflineDim.current.song(song),
-        leading = leading,
+        leading = leading?.let { art ->
+            {
+                Box(contentAlignment = Alignment.Center) {
+                    art()
+                    if (playing) {
+                        // Dimmed so the bars read on any cover; white like the text on a cover (scrims are black in every scheme).
+                        Box(Modifier.matchParentSize().clip(RowCoverShape).background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f)))
+                        com.mrgnstr.harmony.core.designsystem.icons.PlayingBars(size = 24.dp, tint = Color.White)
+                    }
+                }
+            }
+        },
         trailing = {
             IconButton(onClick = openMenu) {
                 SymbolIcon(Symbols.MoreVert, "More", tint = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -168,7 +168,8 @@ internal fun FullPlayerControls(
                     )
                 }
             }
-            Box(Modifier.onGloballyPositioned { panel.controlsTop = it.positionInRoot().y }) { SeekBar(progress, snap.isPlaying, vm::seekTo) }
+            val tempo by vm.tempo.collectAsStateWithLifecycle()
+            Box(Modifier.onGloballyPositioned { panel.controlsTop = it.positionInRoot().y }) { SeekBar(progress, tempo, snap.isPlaying, vm::seekTo) }
         }
 
         // Transport
@@ -548,7 +549,7 @@ private fun FormatPill(tag: FormatTag, panel: PanelState, modifier: Modifier = M
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun SeekBar(progress: PlaybackProgress, playing: Boolean, onSeek: (Long) -> Unit) {
+private fun SeekBar(progress: PlaybackProgress, tempo: com.mrgnstr.harmony.core.tempo.Tempo?, playing: Boolean, onSeek: (Long) -> Unit) {
     var dragging by remember { mutableStateOf<Float?>(null) }
     val duration = progress.durationMs.coerceAtLeast(1L)
     val fraction = dragging ?: (progress.positionMs.toFloat() / duration).coerceIn(0f, 1f)
@@ -571,6 +572,8 @@ private fun SeekBar(progress: PlaybackProgress, playing: Boolean, onSeek: (Long)
     }
     val grip = animateFloatAsState(if (dragging != null) 1f else 0f, MaterialTheme.motionScheme.fastSpatialSpec(), label = "grip")
     val amplitude = animateFloatAsState(if (playing && dragging == null) 1f else 0f, MaterialTheme.motionScheme.slowEffectsSpec(), label = "wave")
+    // Eased, so a new song or a tempo change speeds the wave up or slows it down instead of switching.
+    val waveSpeed = animateFloatAsState(waveSpeedDp(tempo, progress.positionMs, speed), MaterialTheme.motionScheme.slowEffectsSpec(), label = "waveSpeed")
     Column {
         Box(
             Modifier
@@ -588,7 +591,7 @@ private fun SeekBar(progress: PlaybackProgress, playing: Boolean, onSeek: (Long)
                 },
             contentAlignment = Alignment.CenterStart,
         ) {
-            WaveTrack({ dragging ?: smooth.floatValue }, amplitude, grip, LocalCoverColors.current, Modifier.matchParentSize())
+            WaveTrack({ dragging ?: smooth.floatValue }, amplitude, waveSpeed, grip, LocalCoverColors.current, Modifier.matchParentSize())
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(clock((fraction * duration / speed).toLong()), style = MaterialTheme.typography.labelMedium, color = LocalCoverColors.current.textSoft)
@@ -604,7 +607,7 @@ private fun clock(ms: Long): String {
 
 /** Drawn by hand, not with [androidx.compose.material3.LinearWavyProgressIndicator]: that does not redraw when only its amplitude changes, so the wave could not ease out. */
 @Composable
-private fun WaveTrack(fraction: () -> Float, amplitude: State<Float>, grip: State<Float>, colors: CoverColors, modifier: Modifier) {
+private fun WaveTrack(fraction: () -> Float, amplitude: State<Float>, speedDp: State<Float>, grip: State<Float>, colors: CoverColors, modifier: Modifier) {
     val phase = remember { mutableFloatStateOf(0f) }
     LaunchedEffect(Unit) {
         snapshotFlow { amplitude.value > 0.001f }.collectLatest { active ->
@@ -612,7 +615,7 @@ private fun WaveTrack(fraction: () -> Float, amplitude: State<Float>, grip: Stat
             var last = withFrameNanos { it }
             while (true) {
                 val now = withFrameNanos { it }
-                phase.floatValue += (now - last) / 1_000_000_000f * WaveSpeedDp
+                phase.floatValue += (now - last) / 1_000_000_000f * speedDp.value
                 last = now
             }
         }
@@ -621,7 +624,7 @@ private fun WaveTrack(fraction: () -> Float, amplitude: State<Float>, grip: Stat
     val track = remember { Path() }
     Canvas(modifier) {
         val stroke = 6.dp.toPx()
-        val wavelength = 40.dp.toPx()
+        val wavelength = WavelengthDp.dp.toPx()
         val cy = size.height / 2f
         val x = (fraction() * size.width).coerceIn(0f, size.width)
         // One bar made of overlapping pieces, with the handle on top hiding every join: the inactive track runs from the handle's
@@ -666,8 +669,18 @@ private fun WaveTrack(fraction: () -> Float, amplitude: State<Float>, grip: Stat
     }
 }
 
-/** How fast the wave travels, in dp per second. */
+/** How fast the wave travels, in dp per second, for a song with no tempo (not analysed yet, or no steady beat). */
 private const val WaveSpeedDp = 36f
+private const val WavelengthDp = 40f
+/**
+ * The wave keeps time with the song: a whole number of beats per wave (or two waves a beat, see [Tempo.beatsPerCycle]); the
+ * speed follows the tempo section playing and the playback speed (nightcore).
+ */
+private fun waveSpeedDp(tempo: com.mrgnstr.harmony.core.tempo.Tempo?, positionMs: Long, playbackSpeed: Float): Float {
+    if (tempo == null || !tempo.isSteady) return WaveSpeedDp
+    val beatsPerWave = tempo.beatsPerCycle(WavelengthDp / WaveSpeedDp * 1000f)
+    return tempo.bpmAt(positionMs.toInt()) / beatsPerWave / 60f * WavelengthDp * playbackSpeed
+}
 
 /**
  * One line that scrolls when it does not fit, fading out at both ends where it is cut off (only when it overflows). The text

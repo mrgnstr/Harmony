@@ -181,7 +181,7 @@ fun HarmonyApp(
             val permission = rememberAudioPermissionState()
             val connectVm: com.mrgnstr.harmony.core.designsystem.components.NavidromeConnectViewModel = hiltViewModel()
             val activeServer by connectVm.repository.activeAccount.collectAsStateWithLifecycle()
-            if (permission.granted || activeServer != null) ProvideOfflineDim { Shell(nav, openPlayer, schemes, dark, tabBarSide) } else OnboardingScreen(permission)
+            if (permission.granted || activeServer != null) ProvideOfflineDim { ProvidePlayingBeat { Shell(nav, openPlayer, schemes, dark, tabBarSide) } } else OnboardingScreen(permission)
         }
     }
 }

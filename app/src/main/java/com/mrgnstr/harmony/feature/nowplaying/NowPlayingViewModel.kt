@@ -48,6 +48,7 @@ class NowPlayingViewModel @Inject constructor(
     private val formatProbe: AudioFormatProbe,
     private val transcodePolicy: com.mrgnstr.harmony.core.data.TranscodePolicy,
     private val settings: com.mrgnstr.harmony.core.datastore.SettingsStore,
+    private val tempoRepository: com.mrgnstr.harmony.core.tempo.TempoRepository,
     val navidrome: NavidromeRepository,
 ) : ViewModel() {
     val snapshot: StateFlow<PlaybackSnapshot> = player.state
@@ -86,6 +87,12 @@ class NowPlayingViewModel @Inject constructor(
     /** Ticks only while the full player is on screen. */
     val progress: StateFlow<PlaybackProgress> = player.progress()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(2_000), PlaybackProgress())
+
+    /** The playing song's analysed tempo (null until it has one): sets the seek bar's wave going in time with the song. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val tempo: StateFlow<com.mrgnstr.harmony.core.tempo.Tempo?> = player.state.map { it.songId }.distinctUntilChanged()
+        .flatMapLatest { id -> if (id != null) tempoRepository.observe(id) else flowOf(null) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val isFavourite: StateFlow<Boolean> =
         combine(favourites.songIds, player.state.map { it.songId }.distinctUntilChanged()) { ids, id -> id != null && id in ids }
