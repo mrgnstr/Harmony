@@ -727,6 +727,7 @@ fun PlayerSheet(
                 val openAlbum = com.mrgnstr.harmony.core.designsystem.LocalOpenAlbum.current
                 val openArtist = com.mrgnstr.harmony.core.designsystem.LocalOpenArtist.current
                 val fileAccess by viewModel.lyricsFileAccess.collectAsStateWithLifecycle()
+                val lyricsOffset by viewModel.lyricsOffsetMs.collectAsStateWithLifecycle()
                 androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
                     viewModel.recheckFileAccess()
                     onPauseOrDispose {}
@@ -736,7 +737,8 @@ fun PlayerSheet(
                     Box(Modifier.fillMaxSize().graphicsLayer(riding).graphicsLayer { alpha = sceneAlpha() }) {
                         LyricsView(
                             lyrics, progress, snap.isPlaying, viewModel::positionNow, panel, listTop - listOverlap, fileAccess, { (1f - panel.q()) * (fullArtY + fullArt - listTop + listOverlap).coerceAtLeast(0f) }, viewModel::seekTo,
-                            Modifier
+                            offsetMs = lyricsOffset,
+                            modifier = Modifier
                                 .offset { IntOffset(0, (listTop - listOverlap).roundToInt()) }
                                 .size(with(density) { screenW.toDp() }, with(density) { (screenH - listTop + listOverlap).toDp() }),
                         )

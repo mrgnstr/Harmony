@@ -54,6 +54,7 @@ class NowPlayingViewModel @Inject constructor(
     val snapshot: StateFlow<PlaybackSnapshot> = player.state
     val queue: StateFlow<QueueState> = player.queue
 
+    val lyricsOffsetMs: StateFlow<Int> = settings.lyricsOffsetMs.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
     val nightcore: StateFlow<Boolean> = settings.nightcore.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
     val nightcoreSpeed: StateFlow<Float> = settings.nightcoreSpeed.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), NightcoreSpeed)
     /** Moving the slider switches nightcore on. */

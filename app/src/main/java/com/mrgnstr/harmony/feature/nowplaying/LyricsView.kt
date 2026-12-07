@@ -38,6 +38,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -164,8 +165,11 @@ private const val SyncLeadMs = 180L
 private const val SlewMs = 120.0
 private const val SnapMs = 300.0
 
-/** A line lights this much before it is sung, so it is already bright when the first word starts (what is late feels late). */
-private const val LeadMs = 250L
+/**
+ * A line lights this much before it is sung (on the lyrics' clock, itself [SyncLeadMs] ahead), so it is bright as the first word
+ * starts. 250 lit it ~0.43 s before the line was heard, which felt too soon.
+ */
+private const val LeadMs = 100L
 
 // Lines that are not sung are blurred a little more the further they are, until the list is looked around in.
 private val BlurFirst = 1.6.dp
@@ -184,9 +188,10 @@ private val BottomFade = 96.dp
 private const val AnchorShare = 0.085f
 
 // How the lines follow the song: each one springs up to its place, the ones below a little after the one above ("pulled").
-// The slide is an eased glide (soft start, soft stop) of [FollowMs], started [FollowLeadMs] before the line so it lands as the line starts.
+// The slide is an eased glide (soft start, soft stop) of [FollowMs], started [FollowLeadMs] before the line (on the lyrics' clock,
+// which is itself [SyncLeadMs] ahead): it starts about 0.3 s before the line is heard. Started 480 ms ahead it felt far too early.
 private const val FollowMs = 480f
-private const val FollowLeadMs = 480L
+private const val FollowLeadMs = 120L
 private val FollowEasing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
 /** How far a line must run past the next one's start to hold the place (else the glide would wait for it to end). */
 private const val OverlapMs = 150L
@@ -259,17 +264,19 @@ private fun focusedRow(rows: List<LyricRow>, litEnds: LongArray, p: Long): Int {
 }
 
 /**
- * The position the lyrics are drawn at, plus [SyncLeadMs]. The player's position is a staircase (it changes every ~250 ms, and
+ * The position the lyrics are drawn at, plus [leadMs] ([SyncLeadMs] and the user's lyrics offset). The player's position is a staircase (it changes every ~250 ms, and
  * is up to that old in between), and through the media session it is also corrected every 3 s from such a sample, so it steps by
  * up to ~130 ms: drawn as it is, the sweep ran late and jumped. Each time the position changes, that value is fresh: the clock is
  * anchored there and runs on the frame clock until the next one (a small slew hides what clock drift adds). A big difference
  * (a seek) is taken at once.
  */
 @Composable
-private fun rememberSmoothPosition(positionMs: Long, playing: Boolean, active: Boolean, speed: Float, positionNow: () -> Long): State<Long> {
-    val smooth = remember { mutableLongStateOf(positionMs + SyncLeadMs) }
-    LaunchedEffect(positionMs, playing, active) {
-        if (!playing || !active) smooth.longValue = positionMs + SyncLeadMs
+private fun rememberSmoothPosition(positionMs: Long, playing: Boolean, active: Boolean, speed: Float, positionNow: () -> Long, leadMs: Long): State<Long> {
+    val smooth = remember { mutableLongStateOf(positionMs + leadMs) }
+    // Read on every frame, so moving the offset does not restart the clock.
+    val lead by rememberUpdatedState(leadMs)
+    LaunchedEffect(positionMs, playing, active, leadMs) {
+        if (!playing || !active) smooth.longValue = positionMs + leadMs
     }
     LaunchedEffect(playing, active, speed) {
         if (!playing || !active) return@LaunchedEffect
@@ -293,7 +300,7 @@ private fun rememberSmoothPosition(positionMs: Long, playing: Boolean, active: B
             val error = estimate - shown
             if (Math.abs(error) > SnapMs) shown = estimate
             else shown += error * (dt / SlewMs).coerceAtMost(1.0)
-            smooth.longValue = shown.toLong() + SyncLeadMs
+            smooth.longValue = shown.toLong() + lead
         }
     }
     return smooth
@@ -410,6 +417,7 @@ internal fun LyricsView(
     fileAccess: Boolean,
     slide: () -> Float,
     onSeek: (Long) -> Unit,
+    offsetMs: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -479,7 +487,7 @@ internal fun LyricsView(
                 LyricsEmpty(fileAccess)
             } else {
                 val rows = remember(lyrics) { buildRows(lyrics) }
-                LyricsList(rows, lyrics.synced, progress, playing, positionNow, panel, onSeek)
+                LyricsList(rows, lyrics.synced, progress, playing, positionNow, panel, offsetMs, onSeek)
             }
         }
     }
@@ -523,10 +531,11 @@ private fun LyricsList(
     playing: Boolean,
     positionNow: () -> Long,
     panel: PanelState,
+    offsetMs: Int,
     onSeek: (Long) -> Unit,
 ) {
     val density = LocalDensity.current
-    val pos = rememberSmoothPosition(progress.positionMs, playing, active = synced, progress.speed, positionNow)
+    val pos = rememberSmoothPosition(progress.positionMs, playing, active = synced, progress.speed, positionNow, SyncLeadMs + offsetMs)
     val litEnds = remember(rows) { LongArray(rows.size) { litEndOf(rows[it]) } }
     // The list starts on the sung row (no ripple on the way in).
     val state = remember(rows) { ListState(rows.size, if (synced) focusedRow(rows, litEnds, pos.value) else 0).also { it.synced = synced } }
@@ -877,8 +886,14 @@ private fun edgeOf(line: VLine, t: Long, fade: Float): Float {
     return x + fade * (EdgeLead + (1f - EdgeLead) * share)
 }
 
-/** 0 → 1 over the time a syllable is sung (a very short one still takes a moment). */
-private fun riseOf(t: Long, start: Long, end: Long): Float = smooth((t - start).toFloat() / (end - start).coerceAtLeast(80L))
+/**
+ * 0 → 1 over the time a syllable is sung (a very short one still takes a moment): a soft start and a long ease-out, so most of
+ * it is done in the first half. A smoothstep read as late (16% a quarter in), a cubic ease-out lifted too fast (58%), so did (0.3, 0, 0.3, 1) (29%); this is 19%.
+ */
+private fun riseOf(t: Long, start: Long, end: Long): Float =
+    RiseEasing.transform(((t - start).toFloat() / (end - start).coerceAtLeast(80L)).coerceIn(0f, 1f))
+
+private val RiseEasing = CubicBezierEasing(0.35f, 0f, 0.45f, 1f)
 
 private fun smooth(x: Float): Float = x.coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
 

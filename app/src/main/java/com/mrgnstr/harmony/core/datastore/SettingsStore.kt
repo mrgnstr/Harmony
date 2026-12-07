@@ -143,6 +143,13 @@ class SettingsStore @Inject constructor(@ApplicationContext private val context:
 
     suspend fun setLyricsPriority(priority: LyricsPriority) { context.settingsDataStore.edit { it[lyricsPriorityKey] = priority.name } }
 
+    private val lyricsOffsetKey = intPreferencesKey("lyrics_offset_ms")
+
+    /** How much earlier (positive) or later (negative) than the built-in timing synced lyrics are shown, in ms. */
+    val lyricsOffsetMs: Flow<Int> = context.settingsDataStore.data.map { it[lyricsOffsetKey] ?: 0 }
+
+    suspend fun setLyricsOffsetMs(ms: Int) { context.settingsDataStore.edit { it[lyricsOffsetKey] = ms } }
+
     private val systemBarFadeKey = booleanPreferencesKey("system_bar_fade")
 
     /** Content fading into the page colour behind the status and navigation bars (on by default). */

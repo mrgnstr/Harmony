@@ -225,6 +225,9 @@ class SettingsViewModel @Inject constructor(
     fun setAccent(accent: AccentColor) { viewModelScope.launch { settings.setAccent(accent) } }
     fun setTabBarSide(side: TabBarSide) { viewModelScope.launch { settings.setTabBarSide(side) } }
     fun setLyricsPriority(priority: LyricsPriority) { viewModelScope.launch { settings.setLyricsPriority(priority) } }
+    val lyricsOffsetMs: StateFlow<Int> = settings.lyricsOffsetMs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+    fun setLyricsOffsetMs(ms: Int) { viewModelScope.launch { settings.setLyricsOffsetMs(ms) } }
     fun setSourceMode(mode: LibrarySourceMode) { viewModelScope.launch { settings.setLibrarySourceMode(mode) } }
     fun setWifiQuality(quality: StreamQuality) { viewModelScope.launch { settings.setWifiStreamQuality(quality) } }
     fun setMobileQuality(quality: StreamQuality) { viewModelScope.launch { settings.setMobileStreamQuality(quality) } }
@@ -269,6 +272,7 @@ fun SettingsRoute(
     val tabBarSide by viewModel.tabBarSide.collectAsStateWithLifecycle()
     val accent by viewModel.accent.collectAsStateWithLifecycle()
     val lyricsPriority by viewModel.lyricsPriority.collectAsStateWithLifecycle()
+    val lyricsOffsetMs by viewModel.lyricsOffsetMs.collectAsStateWithLifecycle()
     val sourceMode by viewModel.sourceMode.collectAsStateWithLifecycle()
     val wifiQuality by viewModel.wifiQuality.collectAsStateWithLifecycle()
     val mobileQuality by viewModel.mobileQuality.collectAsStateWithLifecycle()
@@ -854,6 +858,30 @@ fun SettingsRoute(
                         optionLabel = { it.label },
                         onSelect = viewModel::setLyricsPriority,
                     )
+                    // Steps of 10 ms (no tick marks: 100 of them would be a dotted line); saved when the finger lets go.
+                    var offset by remember(lyricsOffsetMs) { mutableFloatStateOf(lyricsOffsetMs.toFloat()) }
+                    val shownOffset = offset.roundToInt()
+                    Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Lyrics Timing", style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    if (shownOffset > 0) "+$shownOffset ms" else if (shownOffset < 0) "\u2212${-shownOffset} ms" else "0 ms",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (shownOffset != 0) {
+                                androidx.compose.material3.TextButton(onClick = { offset = 0f; viewModel.setLyricsOffsetMs(0) }) { Text("Reset") }
+                            }
+                        }
+                        Slider(
+                            value = offset,
+                            onValueChange = { offset = (it / 10f).roundToInt() * 10f },
+                            onValueChangeFinished = { viewModel.setLyricsOffsetMs(offset.roundToInt()) },
+                            valueRange = -500f..500f,
+                        )
+                    }
                 }
             }
         }
