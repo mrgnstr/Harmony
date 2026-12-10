@@ -3,6 +3,7 @@ package com.mrgnstr.harmony.feature.nowplaying
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -55,7 +56,11 @@ internal fun DebugOverlay(modifier: Modifier = Modifier) {
     ) {
         if (DebugOptions.overlayVisible) {
             Surface(shape = RoundedCornerShape(20.dp), color = Color.Black.copy(alpha = 0.7f), contentColor = Color.White) {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                // Scrolls when the switches outgrow the cover (large fonts, a short cover).
+                Column(
+                    Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     Text("Debug options")
                     DebugOptions.all.forEach { flag -> DebugSwitch(flag.label, flag.on) { flag.on = it } }
                 }

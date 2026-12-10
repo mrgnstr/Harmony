@@ -37,6 +37,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import com.mrgnstr.harmony.core.artwork.AnimatedCoverOverlay
+import com.mrgnstr.harmony.core.artwork.AnimatedCovers
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -150,7 +152,20 @@ fun AlbumRoute(
             ) {
                 item(key = "cover", contentType = "cover") {
                     CoverFrame(listState) {
-                        state.songs.firstOrNull()?.let { ArtworkImage(it.id, it.albumId, Modifier.fillMaxSize().sharedCover(albumCoverKey(albumId, title))) }
+                        state.songs.firstOrNull()?.let { song ->
+                            // The animated cover is inside the shared element, so it is there in flight too and fades back to the
+                            // still one as the page leaves (the tile it lands on is still).
+                            Box(Modifier.fillMaxSize().sharedCover(albumCoverKey(albumId, title))) {
+                                ArtworkImage(song.id, song.albumId, Modifier.fillMaxSize())
+                                val transition = androidx.navigation3.ui.LocalNavAnimatedContentScope.current.transition
+                                val shown = transition.currentState == androidx.compose.animation.EnterExitState.Visible &&
+                                    transition.targetState == androidx.compose.animation.EnterExitState.Visible
+                                AnimatedCoverOverlay(
+                                    song.id, song.albumId, state.title, state.artist, active = shown && !AnimatedCovers.playerOpen,
+                                    modifier = Modifier.matchParentSize(),
+                                )
+                            }
+                        }
                     }
                 }
                 if (state.loaded) {

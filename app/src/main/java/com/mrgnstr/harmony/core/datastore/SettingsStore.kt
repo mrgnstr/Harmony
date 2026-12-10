@@ -99,6 +99,13 @@ class SettingsStore @Inject constructor(@ApplicationContext private val context:
 
     suspend fun setFlowBackground(on: Boolean) { context.settingsDataStore.edit { it[flowBackgroundKey] = on } }
 
+    private val animatedCoversKey = booleanPreferencesKey("animated_covers")
+
+    /** Navidrome's animated covers move in Now Playing and on the album page (see core/artwork/AnimatedCover). On by default. */
+    val animatedCovers: Flow<Boolean> = context.settingsDataStore.data.map { it[animatedCoversKey] ?: true }
+
+    suspend fun setAnimatedCovers(on: Boolean) { context.settingsDataStore.edit { it[animatedCoversKey] = on } }
+
     private val classicCoverRadiusKey = intPreferencesKey("now_playing_classic_cover_radius")
 
     /** Corner radius (dp) of the classic Now Playing cover. */

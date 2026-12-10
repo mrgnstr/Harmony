@@ -421,6 +421,7 @@ class NavidromeRepository @Inject constructor(
 
             val now = System.currentTimeMillis()
             navidromeDao.updateLastSync(serverId, now)
+            RemoteArtworkBridge.lastSyncMs = now
             _syncState.update { SyncState(syncing = false, completedOnce = true, generation = it.generation + 1) }
             Log.i(TAG, "Navidrome synced: ${mergedSongs.size} songs, ${albumExtras.size} albums, ${artistExtras.size} artists")
         } catch (e: CancellationException) {

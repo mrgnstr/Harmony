@@ -17,6 +17,9 @@ object RemoteArtworkBridge {
     private val albumEntries = ConcurrentHashMap<Long, ArtEntry>()
     private val songEntries = ConcurrentHashMap<Long, ArtEntry>()
 
+    /** When the library was last synced: a remote cover found still before then is asked about again (it may have become animated). */
+    @Volatile var lastSyncMs: Long = 0L
+
     /** Callback wired by `NavidromeRepository` / `AppViewModel` to download `getCoverArt` bytes for a `coverArtId`. */
     @Volatile var remoteByteFetcher: (suspend (coverArtId: String, sizePx: Int) -> ByteArray?)? = null
 

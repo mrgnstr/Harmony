@@ -163,6 +163,9 @@ class SettingsViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.Eagerly, 15)
     fun setClassicCoverRadius(dp: Int) { viewModelScope.launch { settings.setClassicCoverRadius(dp) } }
     fun setClassicNowPlaying(on: Boolean) { viewModelScope.launch { settings.setNowPlayingClassic(on) } }
+    val animatedCovers: StateFlow<Boolean> = settings.animatedCovers
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+    fun setAnimatedCovers(on: Boolean) { viewModelScope.launch { settings.setAnimatedCovers(on) } }
     val flowBackground: StateFlow<Boolean> = settings.flowBackground
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
     fun setFlowBackground(on: Boolean) { viewModelScope.launch { settings.setFlowBackground(on) } }

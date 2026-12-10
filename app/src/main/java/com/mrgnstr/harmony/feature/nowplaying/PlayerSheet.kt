@@ -185,6 +185,13 @@ private class MorphingPillShape(private val miniH: Float, private val screenH: F
 /** How far up into the cover the darkening under it begins, as a share of the cover's height. */
 private const val ScrimIntoCover = 0.15f
 
+/** How long an animated cover takes to slow to a stop on pause, and to come back up to speed on play. */
+private const val CoverSlowDownMs = 1400
+private const val CoverSpeedUpMs = 700
+
+/** Sheet progress below which an animated cover fades into the still one on the way to the mini player. */
+private const val CoverMotionFadeEnd = 0.4f
+
 /** How many songs ahead of the playing one get their cover blur built in advance. */
 private const val PrewarmAhead = 3
 
@@ -254,6 +261,11 @@ fun PlayerSheet(
         if (entrance.value > 0f) entrance.animateTo(0f, tween(220, easing = FastOutSlowInEasing))
     }
     val panel = rememberPanelState()
+    // Pages under a fully open player stop their animated covers.
+    LaunchedEffect(state) {
+        snapshotFlow { state.progress.value >= 0.999f }.collect { com.mrgnstr.harmony.core.artwork.AnimatedCovers.playerOpen = it }
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { com.mrgnstr.harmony.core.artwork.AnimatedCovers.playerOpen = false } }
     val showAudioInfo = viewModel.showAudioInfo.collectAsStateWithLifecycle().value
     val alwaysDark = viewModel.alwaysDark.collectAsStateWithLifecycle().value
     val classic = viewModel.classicLayout.collectAsStateWithLifecycle().value && schemes != null
@@ -367,6 +379,24 @@ fun PlayerSheet(
             }
         }
         val cover = rememberCoverTransition(songId, snap.albumId, fullArt.roundToInt())
+        // Animated covers: the classic cover, and the full-screen one only where its surroundings are blurred live (the prerendered
+        // strips are made once per cover and cannot move with it).
+        val animateCover = com.mrgnstr.harmony.core.artwork.animatedCoversAllowed() && (classic || (shaderBlur && liveBlur))
+        // Pausing slows the cover down to a stop instead of halting it; playing again brings it back up to speed.
+        val coverRate = remember { Animatable(if (snap.isPlaying) 1f else 0f) }
+        LaunchedEffect(snap.isPlaying) {
+            if (snap.isPlaying) coverRate.animateTo(1f, tween(CoverSpeedUpMs, easing = FastOutSlowInEasing))
+            else coverRate.animateTo(0f, tween(CoverSlowDownMs, easing = FastOutSlowInEasing))
+        }
+        val lifecycleState = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
+        com.mrgnstr.harmony.core.artwork.CoverMotion(cover, songId, snap.albumId, snap.albumTitle, snap.artist, animateCover) {
+            val resumed = lifecycleState.value.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+            // Collapsed into the mini player (where it shows the still cover) it stops; it carries on from there when opened again.
+            val atRest = state.progress.value <= 0f && !state.progress.isRunning
+            if (!resumed || atRest) 0f else coverRate.value
+        }
+        // It keeps playing while the player collapses and fades into the still cover over the last stretch (and back out as it opens).
+        cover.motionMix = { val t = (clamped() / CoverMotionFadeEnd).coerceIn(0f, 1f); t * t * (3f - 2f * t) }
         val showFull by remember { derivedStateOf { state.progress.value > 0.01f } }
         val showMini by remember { derivedStateOf { state.progress.value < 0.99f } }
         val showGlass by remember { derivedStateOf { state.progress.value < 1f } }

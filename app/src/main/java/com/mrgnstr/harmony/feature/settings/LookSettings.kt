@@ -144,6 +144,7 @@ internal fun NowPlayingSettings(viewModel: SettingsViewModel, onBack: () -> Unit
     val classic by viewModel.classicNowPlaying.collectAsStateWithLifecycle()
     val coverRadius by viewModel.classicCoverRadius.collectAsStateWithLifecycle()
     val flowBackground by viewModel.flowBackground.collectAsStateWithLifecycle()
+    val animatedCovers by viewModel.animatedCovers.collectAsStateWithLifecycle()
     val alwaysDark by viewModel.alwaysDark.collectAsStateWithLifecycle()
     val showAudioInfo by viewModel.showAudioInfo.collectAsStateWithLifecycle()
     val showNightcore by viewModel.showNightcore.collectAsStateWithLifecycle()
@@ -169,6 +170,14 @@ internal fun NowPlayingSettings(viewModel: SettingsViewModel, onBack: () -> Unit
                     step = 1f,
                     label = { "${it.roundToInt()} dp" },
                     onCommit = { viewModel.setClassicCoverRadius(it.roundToInt()) },
+                )
+            }
+            row {
+                SwitchSettingRow(
+                    title = "Animated Covers",
+                    subtitle = "Albums with a moving cover on your Navidrome server play it here and on the album page",
+                    checked = animatedCovers,
+                    onCheckedChange = viewModel::setAnimatedCovers,
                 )
             }
             row {

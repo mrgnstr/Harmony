@@ -11,6 +11,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
@@ -23,10 +24,12 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Color
@@ -110,7 +113,10 @@ internal const val RadiusCurve = 1.0f
 
 private val CoverBitmapCache = LruCache<String, ImageBitmap>(6)
 
-internal class LoadedCover(val key: String, val bitmap: ImageBitmap?)
+internal class LoadedCover(val key: String, val bitmap: ImageBitmap?) {
+    /** This cover's animation, once loaded (see [CoverMotion]); drawn over [bitmap] wherever the cover is. */
+    var motion by mutableStateOf<AnimatedCover?>(null)
+}
 
 /**
  * Holds the active cover and, while a song change is crossfading, the previous cover [from] and the shared [alpha]
@@ -122,6 +128,28 @@ class CoverTransition {
     internal var current by mutableStateOf<LoadedCover?>(null)
     internal var from by mutableStateOf<LoadedCover?>(null)
     internal val alpha = Animatable(1f)
+
+    /** How much of the animation shows over the still cover (0..1), read in the draw phase; the player fades it as it collapses. */
+    var motionMix: () -> Float = { 1f }
+}
+
+/**
+ * Loads and plays the animated cover of the song [state] shows, while [enabled] (and drops it when not). [rate] is the speed
+ * (see [AnimatedCover.run]); the outgoing cover of a song change keeps playing until it has faded out.
+ */
+@Composable
+fun CoverMotion(state: CoverTransition, songId: Long, albumId: Long, album: String?, artist: String?, enabled: Boolean, rate: () -> Float) {
+    val context = LocalContext.current
+    val currentRate by rememberUpdatedState(rate)
+    val current = state.current
+    val key = remember(songId, albumId) { ArtworkKey(songId, albumId).cacheKey }
+    LaunchedEffect(current, enabled, key) {
+        if (current == null || current.key != key) return@LaunchedEffect
+        if (!enabled) { current.motion = null; return@LaunchedEffect }
+        if (current.motion == null) current.motion = AnimatedCovers.load(context, songId, albumId, album, artist)
+    }
+    current?.motion?.let { m -> LaunchedEffect(m) { m.run { currentRate() } } }
+    state.from?.motion?.let { m -> LaunchedEffect(m) { m.run { currentRate() } } }
 }
 
 @Composable
@@ -162,22 +190,31 @@ internal fun CoverBox(state: CoverTransition, modifier: Modifier = Modifier) {
         val prev = state.from
         val curr = state.current
         if (prev != null) {
-            SingleCover(prev.bitmap, Modifier.fillMaxSize())
+            SingleCover(prev, state.motionMix, Modifier.fillMaxSize())
         }
         if (curr != null) {
             SingleCover(
-                curr.bitmap,
+                curr, state.motionMix,
                 Modifier.fillMaxSize().then(if (prev != null) Modifier.graphicsLayer { alpha = state.alpha.value } else Modifier),
             )
         } else {
-            SingleCover(null, Modifier.fillMaxSize())
+            SingleCover(null, state.motionMix, Modifier.fillMaxSize())
         }
     }
 }
 
 @Composable
-private fun SingleCover(bitmap: ImageBitmap?, modifier: Modifier) {
-    if (bitmap != null) {
+private fun SingleCover(cover: LoadedCover?, mix: () -> Float, modifier: Modifier) {
+    val bitmap = cover?.bitmap
+    val motion = cover?.motion
+    if (bitmap != null && motion != null) {
+        // The still under the animation: shown while the first frame decodes, and through it as the player fades the motion out.
+        Box(modifier) {
+            Image(bitmap = bitmap, contentDescription = null, contentScale = ContentScale.Crop, filterQuality = FilterQuality.Medium, modifier = Modifier.fillMaxSize())
+            // Frames are read in the draw phase: a new one redraws every copy of the cover, never recomposes.
+            Spacer(Modifier.fillMaxSize().drawBehind { motion.shown?.let { with(motion) { draw(it, mix().coerceIn(0f, 1f)) } } })
+        }
+    } else if (bitmap != null) {
         Image(
             bitmap = bitmap,
             contentDescription = null,

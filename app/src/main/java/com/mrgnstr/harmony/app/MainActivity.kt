@@ -54,6 +54,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch { settings.coverBlur.collect { coverBlur = it } }
         lifecycleScope.launch { settings.tabBarSide.collect { tabBarSide = it } }
         lifecycleScope.launch { settings.accent.collect { accent = it } }
+        lifecycleScope.launch { settings.animatedCovers.collect { com.mrgnstr.harmony.core.artwork.AnimatedCovers.enabled = it } }
         setContent {
             // Splash is held until loaded; never compose with a guessed mode (pages would capture it).
             val mode = themeMode ?: return@setContent
