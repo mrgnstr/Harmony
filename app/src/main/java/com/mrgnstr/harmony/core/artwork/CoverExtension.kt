@@ -79,10 +79,12 @@ internal const val BlurGrowthCurve = 1.4f
 internal const val BlurMaxSigma = 0.065f
 /**
  * The streaks start this far inside the cover and fade in (t^[BlurStreakCurve]) over the blurred cover up to its edge, so a shape
- * crossing the edge hands over to its streak instead of stopping dead in a straight line (measured on Apple's renders: about 20%
- * streak 0.8% of H above the edge, 50% at 0.4%, 80% on the last row).
+ * crossing the edge hands over to its streak instead of stopping dead in a straight line. Apple's renders fade in over ~1.25% of H,
+ * but their streaks keep a bright detail's brightness (they blur in linear light); ours, blurred in sRGB, dim in a bright detail's
+ * column, and over 1.25% that drop was steep enough to read as a line (My Everything's stool legs: 2.4 per row inside against 0.4
+ * outside). Over 4% the slope stays even across the edge.
  */
-internal const val BlurStreakInto = 0.0125f
+internal const val BlurStreakInto = 0.04f
 internal const val BlurStreakCurve = 1.5f
 /**
  * The least blur the 1/[LiveBlurDownscale] layer may show (low-res px): less, and its pixels show as 4 px blocks once it is scaled
