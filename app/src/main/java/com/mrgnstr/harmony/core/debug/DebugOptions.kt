@@ -26,6 +26,7 @@ object DebugOptions {
     val blurInside = flag("Blur into cover")
     val blurOutside = flag("Sideways blur")
     val blurEdgeVertical = flag("Vertical blur at edge")
+    val blurStreaks = flag("Streaks into cover")
     val blurSharpCover = flag("Sharp cover first")
     val scrim = flag("Darkening")
 
