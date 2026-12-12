@@ -67,12 +67,16 @@ internal const val BlurInside = 0.10f
 internal const val BlurInsideSigma = 0.012f
 /** How it grows over that zone: sigma = BlurInsideSigma * t^this (a slow start keeps the picture sharp longer). */
 internal const val BlurInsideCurve = 1.5f
-/** Outside the cover the stretched row is blurred sideways: sigma starts here at the edge... */
-internal const val BlurEdgeSigma = 0.015f
-/** ...grows by this much per pixel of distance... */
-internal const val BlurSlope = 0.30f
-/** ...and stops growing here (about 0.2 H from the edge). */
-internal const val BlurMaxSigma = 0.07f
+/**
+ * Outside the cover the stretched row is blurred sideways: sigma = BlurEdgeSigma + BlurGrowth * t^BlurGrowthCurve (t = distance over
+ * H), at most BlurMaxSigma (reached about 0.2 H out). Re-fitted 2026-12-12 with robust fits over 11 covers; the first fit (1.5% + 0.3 px
+ * per px, up to 7%) was 1.3-1.4x too strong in the middle (covers Apple blurs in linear light fit badly in sRGB and pulled it up).
+ * These are true sigmas: Android's blur takes a radius ([radiusOf]).
+ */
+internal const val BlurEdgeSigma = 0.014f
+internal const val BlurGrowth = 0.49f
+internal const val BlurGrowthCurve = 1.4f
+internal const val BlurMaxSigma = 0.065f
 /**
  * The streaks start this far inside the cover and fade in (t^[BlurStreakCurve]) over the blurred cover up to its edge, so a shape
  * crossing the edge hands over to its streak instead of stopping dead in a straight line (measured on Apple's renders: about 20%
@@ -80,8 +84,13 @@ internal const val BlurMaxSigma = 0.07f
  */
 internal const val BlurStreakInto = 0.0125f
 internal const val BlurStreakCurve = 1.5f
-/** The blurred layer replaces the sharp cover once the blur passes this many screen px (about the 1/4 layer's own softness). */
-internal const val BlurShownFrom = 3f
+/**
+ * The least blur the 1/[LiveBlurDownscale] layer may show (low-res px): less, and its pixels show as 4 px blocks once it is scaled
+ * up. The base level inside the cover has it, and the layer only replaces the sharp cover once the wanted blur passes it.
+ */
+internal const val LowResFloor = 0.8f
+/** The blurred layer replaces the sharp cover once the blur passes this many screen px: [LowResFloor] in screen px. */
+internal const val BlurShownFrom = LowResFloor * 4f
 /** How much of the streak shows at [d] px from the edge (negative: inside) around a cover [size] px high; [into] is the zone. */
 internal fun streakShare(d: Float, size: Float, into: Float = BlurStreakInto): Float = when {
     d > 0f -> 1f
@@ -99,8 +108,14 @@ internal fun blurSigmaAt(d: Float, size: Float): Float = if (d <= 0f) {
     val t = ((d + BlurInside * size) / (BlurInside * size)).coerceIn(0f, 1f)
     BlurInsideSigma * size * t.pow(BlurInsideCurve)
 } else {
-    minOf(BlurEdgeSigma * size + BlurSlope * d, BlurMaxSigma * size)
+    minOf(BlurEdgeSigma * size + BlurGrowth * size * (d / size).pow(BlurGrowthCurve), BlurMaxSigma * size)
 }
+
+/**
+ * The radius to give Android's blur for a wanted gaussian [sigma]: it turns a radius into sigma = 0.57735 * radius + 0.5 (hwui's
+ * Blur::convertRadiusToSigma). Until 2026-12-12 the sigmas were passed as radii, so everything blurred ~0.6x as much as written.
+ */
+internal fun radiusOf(sigma: Float): Float = ((sigma - 0.5f) / 0.57735f).coerceAtLeast(0.01f)
 
 private val CoverBitmapCache = LruCache<String, ImageBitmap>(6)
 
@@ -371,13 +386,17 @@ private fun EdgeBlur(
         // Sigmas in low-res px. The first level of each set is its base (opaque wherever its region is).
         val insideSigma = BlurInsideSigma * sizeLow
         // Without the blur into the cover its base level stays (unblurred), so the layer has no transparent gap at the edge.
-        val insideSet = if (inside) listOf(0.5f, insideSigma / 3f, insideSigma * 2f / 3f, insideSigma) else listOf(0.5f)
-        val outsideSet = if (outside) listOf(BlurEdgeSigma, 0.03f, 0.05f, BlurMaxSigma).map { it * sizeLow } else listOf(0f)
+        val insideSet = if (inside) {
+            listOf(LowResFloor, maxOf(insideSigma / 3f, LowResFloor + 0.3f), maxOf(insideSigma * 2f / 3f, LowResFloor + 0.6f), maxOf(insideSigma, LowResFloor + 0.9f))
+        } else {
+            listOf(LowResFloor)
+        }
+        val outsideSet = if (outside) listOf(BlurEdgeSigma, 0.025f, 0.04f, BlurMaxSigma).map { it * sizeLow } else listOf(0f)
         val vertical = if (edgeVertical) insideSigma else 0f
         fun level(region: Int, set: List<Float>, k: Int): Pair<androidx.compose.ui.graphics.RenderEffect, Brush> {
             val sigma = set[k].coerceAtLeast(0.01f)
             val sigmaY = if (region == 0) sigma else vertical.coerceAtLeast(0.01f)
-            val effect = android.graphics.RenderEffect.createBlurEffect(sigma, sigmaY, Shader.TileMode.CLAMP).asComposeRenderEffect()
+            val effect = android.graphics.RenderEffect.createBlurEffect(radiusOf(sigma), radiusOf(sigmaY), Shader.TileMode.CLAMP).asComposeRenderEffect()
             val mask = RuntimeShader(LevelAgsl).apply {
                 setWantUniforms(edgeY / q, below, sizeLow)
                 setFloatUniform("region", region.toFloat())
@@ -438,7 +457,8 @@ private fun RuntimeShader.setWantUniforms(edgeY: Float, below: Boolean, size: Fl
     setFloatUniform("insideSigma", BlurInsideSigma)
     setFloatUniform("insideCurve", BlurInsideCurve)
     setFloatUniform("edgeSigma", BlurEdgeSigma)
-    setFloatUniform("slope", BlurSlope)
+    setFloatUniform("growth", BlurGrowth)
+    setFloatUniform("growthCurve", BlurGrowthCurve)
     setFloatUniform("maxSigma", BlurMaxSigma)
 }
 
@@ -490,7 +510,8 @@ uniform float inside;
 uniform float insideSigma;
 uniform float insideCurve;
 uniform float edgeSigma;
-uniform float slope;
+uniform float growth;
+uniform float growthCurve;
 uniform float maxSigma;
 
 float s(float2 p) { return (p.y - edgeY) * dir; }
@@ -499,7 +520,7 @@ float want(float d) {
         float t = clamp((d + inside * size) / (inside * size), 0.0, 1.0);
         return insideSigma * size * pow(t, insideCurve);
     }
-    return min(edgeSigma * size + slope * d, maxSigma * size);
+    return min(edgeSigma * size + growth * size * pow(d / size, growthCurve), maxSigma * size);
 }
 """
 
