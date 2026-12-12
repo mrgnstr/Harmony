@@ -21,12 +21,12 @@ object DebugOptions {
     /** The Now Playing cover's switches panel (swipe sideways on the cover to hide it). */
     var overlayVisible by mutableStateOf(true)
 
-    // The blur around the Now Playing cover. Off = what is left without that layer (all off: the raw stretched edge rows).
-    val shader = flag("Shader blur")
-    val smoothing = flag("Pre/post smoothing")
-    val far = flag("Far gaussian")
-    val curveAbove = flag("Far curve, top")
-    val curveBelow = flag("Far curve, bottom")
+    // The blur around the Now Playing cover (CoverExtension / CoverStripCache). Off = what is left without that layer
+    // (all off: the cover with its last row stretched, unblurred).
+    val blurInside = flag("Blur into cover")
+    val blurOutside = flag("Sideways blur")
+    val blurEdgeVertical = flag("Vertical blur at edge")
+    val blurSharpCover = flag("Sharp cover first")
     val scrim = flag("Darkening")
 
     /** About one level of noise over the blurred background (see Modifier.dither), against banding on dark covers. */
