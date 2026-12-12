@@ -78,27 +78,12 @@ internal const val BlurGrowth = 0.49f
 internal const val BlurGrowthCurve = 1.4f
 internal const val BlurMaxSigma = 0.065f
 /**
- * The streaks start this far inside the cover and fade in (t^[BlurStreakCurve]) over the blurred cover up to its edge, so a shape
- * crossing the edge hands over to its streak instead of stopping dead in a straight line. Apple's renders fade in over ~1.25% of H,
- * but their streaks keep a bright detail's brightness (they blur in linear light); ours, blurred in sRGB, dim in a bright detail's
- * column, and over 1.25% that drop was steep enough to read as a line (My Everything's stool legs: 2.4 per row inside against 0.4
- * outside). Over 4% the slope stays even across the edge.
- */
-internal const val BlurStreakInto = 0.04f
-internal const val BlurStreakCurve = 1.5f
-/**
  * The least blur the 1/[LiveBlurDownscale] layer may show (low-res px): less, and its pixels show as 4 px blocks once it is scaled
  * up. The base level inside the cover has it, and the layer only replaces the sharp cover once the wanted blur passes it.
  */
 internal const val LowResFloor = 0.8f
 /** The blurred layer replaces the sharp cover once the blur passes this many screen px: [LowResFloor] in screen px. */
 internal const val BlurShownFrom = LowResFloor * 4f
-/** How much of the streak shows at [d] px from the edge (negative: inside) around a cover [size] px high; [into] is the zone. */
-internal fun streakShare(d: Float, size: Float, into: Float = BlurStreakInto): Float = when {
-    d > 0f -> 1f
-    into <= 0f -> 0f
-    else -> ((d + into * size) / (into * size)).coerceIn(0f, 1f).pow(BlurStreakCurve)
-}
 
 /** How many of the cover's edge rows (screen px) are stretched to fill the space beyond it. */
 internal const val StretchRows = 3f
@@ -287,14 +272,13 @@ fun rememberCoverStripSpecFactory(): (Long, Long, Int, Int, Int, Int) -> CoverSt
     val inside = DebugOptions.blurInside.on
     val outside = DebugOptions.blurOutside.on
     val edgeVertical = DebugOptions.blurEdgeVertical.on
-    val streaks = DebugOptions.blurStreaks.on
     val sharpCover = DebugOptions.blurSharpCover.on
-    return remember(inside, outside, edgeVertical, streaks, sharpCover) {
+    return remember(inside, outside, edgeVertical, sharpCover) {
         { songId, albumId, width, height, top, bottom ->
             CoverStripSpec(
                 songId, albumId, width, coverPx = bottom - top,
                 aboveCoverPx = top.coerceAtLeast(0), belowCoverPx = (height - bottom).coerceAtLeast(0),
-                inside = inside, outside = outside, edgeVertical = edgeVertical, streaks = streaks, sharpCover = sharpCover,
+                inside = inside, outside = outside, edgeVertical = edgeVertical, sharpCover = sharpCover,
             )
         }
     }
@@ -358,8 +342,7 @@ private fun PrecomputedExtension(
  * the bare last row and the last row inside an average of several, a visible seam). Over the sharp cover the whole layer only
  * shows once the blur is past [BlurShownFrom] ([ShownAgsl]). At 1/[LiveBlurDownscale] resolution, scaled up.
  * The box spans screen y [y0]..[y1]; [edgeY] is the cover's edge in the box's own coordinates.
- * The streak layer starts [BlurStreakInto] inside the cover and fades in up to its edge (see [streakShare]).
- * Debug switches: Blur into cover, Sideways blur, Vertical blur at edge, Streaks into cover, Sharp cover first.
+ * Debug switches: Blur into cover, Sideways blur, Vertical blur at edge, Sharp cover first.
  */
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 @Composable
@@ -383,8 +366,7 @@ private fun EdgeBlur(
     val outside = DebugOptions.blurOutside.on
     val edgeVertical = DebugOptions.blurEdgeVertical.on
     val sharpCover = DebugOptions.blurSharpCover.on
-    val streakLow = if (DebugOptions.blurStreaks.on) BlurStreakInto * sizeLow else 0f
-    val levels = remember(sizeLow, edgeY, below, inside, outside, edgeVertical, streakLow) {
+    val levels = remember(sizeLow, edgeY, below, inside, outside, edgeVertical) {
         // Sigmas in low-res px. The first level of each set is its base (opaque wherever its region is).
         val insideSigma = BlurInsideSigma * sizeLow
         // Without the blur into the cover its base level stays (unblurred), so the layer has no transparent gap at the edge.
@@ -404,19 +386,16 @@ private fun EdgeBlur(
                 setFloatUniform("region", region.toFloat())
                 setFloatUniform("lo", if (k == 0) -1f else set[k - 1])
                 setFloatUniform("hi", set[k])
-                setFloatUniform("streak", streakLow)
-                setFloatUniform("streakCurve", BlurStreakCurve)
             }
             return effect to ShaderBrush(mask)
         }
         insideSet.indices.map { level(0, insideSet, it) } + outsideSet.indices.map { level(1, outsideSet, it) }
     }
-    val shown = remember(sizeLow, edgeY, below, inside, sharpCover, streakLow) {
+    val shown = remember(sizeLow, edgeY, below, inside, sharpCover) {
         ShaderBrush(RuntimeShader(ShownAgsl).apply {
             setWantUniforms(edgeY / q, below, sizeLow)
             setFloatUniform("mode", if (!inside) 1f else if (!sharpCover) 2f else 0f)
             setFloatUniform("shownFrom", BlurShownFrom / q)
-            setFloatUniform("streak", streakLow)
         })
     }
     Box(
@@ -435,15 +414,9 @@ private fun EdgeBlur(
                 }
                 .alphaMask(shown),
         ) {
-            val insideCount = levels.size - (if (outside) 4 else 1)
-            levels.forEachIndexed { i, (effect, mask) ->
+            levels.forEach { (effect, mask) ->
                 Box(Modifier.fillMaxSize().effectThenMask(effect, mask)) {
-                    // The outside levels' extension starts where the streaks start, inside the cover.
-                    val outsideLevel = i >= insideCount
-                    StretchedCover(
-                        cover, coverTopPx / q, sizeLow, y0 / q, y1 / q, lowW, below,
-                        inset = if (outsideLevel) 1f + streakLow else 1f, extensionOnTop = outsideLevel,
-                    )
+                    StretchedCover(cover, coverTopPx / q, sizeLow, y0 / q, y1 / q, lowW, below)
                 }
             }
         }
@@ -466,41 +439,29 @@ private fun RuntimeShader.setWantUniforms(edgeY: Float, below: Boolean, size: Fl
 
 /**
  * The cover at its exact place and size, with its last row ([StretchRows] screen px) stretched over the space beyond the edge on
- * this side ([y1] below, [y0] above), starting [inset] px inside the cover: under the cover ([extensionOnTop] false, the inside
- * levels) or over it from there (the outside levels, whose streaks start inside the cover). All in the low-res layer's pixels.
+ * this side ([y1] below, [y0] above). All in the low-resolution layer's pixels.
  */
 @Composable
-private fun StretchedCover(
-    cover: CoverTransition,
-    coverTop: Float,
-    coverSize: Float,
-    y0: Float,
-    y1: Float,
-    width: Float,
-    below: Boolean,
-    inset: Float,
-    extensionOnTop: Boolean,
-) {
+private fun StretchedCover(cover: CoverTransition, coverTop: Float, coverSize: Float, y0: Float, y1: Float, width: Float, below: Boolean) {
     val density = LocalDensity.current
     val tile = Modifier
         .wrapContentSize(Alignment.TopStart, unbounded = true)
         .size(with(density) { width.toDp() }, with(density) { coverSize.toDp() })
-    val space = (if (below) y1 - (coverTop + coverSize) else coverTop - y0) + inset
+    val space = (if (below) y1 - (coverTop + coverSize) else coverTop - y0) + 1f
     val rows = StretchRows / LiveBlurDownscale
-    if (extensionOnTop) CoverBox(state = cover, modifier = tile.graphicsLayer { translationY = coverTop - y0 })
     if (space > 0f) {
-        // Mirrored about a line [inset] px inside the cover, under it (at least one: where the edge falls between two pixels, the
-        // cover and an extension meeting exactly at the edge each half-cover the pixel on it, and the gap shows as a thin line).
+        // Mirrored about a line one pixel inside the cover, under it: where the edge falls between two pixels, the cover and an
+        // extension meeting exactly at the edge each half-cover the pixel on it, and the gap shows as a thin line across the screen.
         CoverBox(
             state = cover,
             modifier = tile.graphicsLayer {
-                translationY = coverTop - y0 + if (below) -inset else inset
+                translationY = coverTop - y0 + if (below) -1f else 1f
                 transformOrigin = TransformOrigin(0.5f, if (below) 1f else 0f)
                 scaleY = -(space / rows)
             },
         )
     }
-    if (!extensionOnTop) CoverBox(state = cover, modifier = tile.graphicsLayer { translationY = coverTop - y0 })
+    CoverBox(state = cover, modifier = tile.graphicsLayer { translationY = coverTop - y0 })
 }
 
 // [blurSigmaAt] in AGSL (everything in low-res px): s(p) is the distance outside the cover's edge (negative inside).
@@ -526,43 +487,33 @@ float want(float d) {
 }
 """
 
-// Alpha of one blur level: inside the cover for region 0, outside it (and fading in over the streak zone inside) for region 1; a
-// region's first level (lo < 0) everywhere in it, each one after faded in as the wanted sigma goes from the level below (lo) to it (hi).
+// Alpha of one blur level: only inside the cover for region 0, only outside it for region 1; a region's first level (lo < 0)
+// everywhere in it, each one after faded in as the wanted sigma goes from the level below (lo) to it (hi).
 private const val LevelAgsl = WantAgsl + """
 uniform float region;
 uniform float lo;
 uniform float hi;
-uniform float streak;
-uniform float streakCurve;
 
 half4 main(float2 p) {
     float d = s(p);
-    if (region < 0.5) {
-        if (d > 0.0) { return half4(0.0); }
-        float a = lo < 0.0 ? 1.0 : clamp((want(d) - lo) / max(hi - lo, 0.001), 0.0, 1.0);
-        return half4(0.0, 0.0, 0.0, a);
-    }
-    // Outside, and fading in over the last `streak` px inside (over the inside levels), with the edge's sigma there.
-    float share = d > 0.0 ? 1.0 : (streak > 0.0 ? pow(clamp((d + streak) / streak, 0.0, 1.0), streakCurve) : 0.0);
-    if (share <= 0.0) { return half4(0.0); }
-    float a = lo < 0.0 ? 1.0 : clamp((want(max(d, 0.0001)) - lo) / max(hi - lo, 0.001), 0.0, 1.0);
-    return half4(0.0, 0.0, 0.0, a * share);
+    if ((region < 0.5) != (d <= 0.0)) { return half4(0.0); }
+    float a = lo < 0.0 ? 1.0 : clamp((want(d) - lo) / max(hi - lo, 0.001), 0.0, 1.0);
+    return half4(0.0, 0.0, 0.0, a);
 }
 """
 
 // Alpha of the whole blurred layer over the sharp cover: 1 outside; inside, once the wanted sigma passes shownFrom (mode 0),
-// only over the streak zone and one more pixel (mode 1: no blur into the cover), or over the whole inside zone (mode 2: the
-// 1/4-resolution copy from its start).
+// only one pixel in (mode 1: no blur into the cover; the pixel on a fractional edge, or it shows as a thin dark bar), or over the
+// whole inside zone (mode 2: the 1/4-resolution copy from its start).
 private const val ShownAgsl = WantAgsl + """
 uniform float mode;
 uniform float shownFrom;
-uniform float streak;
 
 half4 main(float2 p) {
     float d = s(p);
     if (d > 0.0) { return half4(0.0, 0.0, 0.0, 1.0); }
     if (mode > 1.5) { return half4(0.0, 0.0, 0.0, d > -inside * size ? 1.0 : 0.0); }
-    if (mode > 0.5) { return half4(0.0, 0.0, 0.0, d > -(streak + 1.0) ? 1.0 : 0.0); }
+    if (mode > 0.5) { return half4(0.0, 0.0, 0.0, d > -1.0 ? 1.0 : 0.0); }
     return half4(0.0, 0.0, 0.0, clamp(want(d) / shownFrom, 0.0, 1.0));
 }
 """

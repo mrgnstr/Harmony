@@ -29,7 +29,6 @@ data class CoverStripSpec(
     val inside: Boolean = true,
     val outside: Boolean = true,
     val edgeVertical: Boolean = true,
-    val streaks: Boolean = true,
     val sharpCover: Boolean = true,
 ) {
     /** How far into the cover each strip reaches (the blur's zone inside it). */
@@ -55,7 +54,7 @@ class CoverStripCache @Inject constructor(
     private val cache = LruCache<String, CoverStrips>(8)
 
     private fun keyOf(spec: CoverStripSpec) = with(spec) {
-        "${ArtworkKey(songId, albumId).cacheKey}|$widthPx|$coverPx|$aboveCoverPx|$belowCoverPx|$inside|$outside|$edgeVertical|$streaks|$sharpCover"
+        "${ArtworkKey(songId, albumId).cacheKey}|$widthPx|$coverPx|$aboveCoverPx|$belowCoverPx|$inside|$outside|$edgeVertical|$sharpCover"
     }
 
     fun peek(spec: CoverStripSpec): CoverStrips? = cache.get(keyOf(spec))
@@ -133,13 +132,6 @@ class CoverStripCache @Inject constructor(
             // Outside: the scene mixed vertically as much as the inside blur is at the edge, then each row blurred sideways.
             val mixed = if (spec.edgeVertical) blurred(0f, insideSigma) else scene
 
-            // The streak at the edge (the last row blurred sideways by the edge's sigma), faded in over the cover's last rows.
-            val streakInto = if (spec.streaks) BlurStreakInto else 0f
-            val streak = IntArray(w).also {
-                System.arraycopy(scene, edgeRow, it, 0, w)
-                if (spec.outside) Gaussian.line(it, 0, 1, w, blurSigmaAt(0.0001f, size) * scale, tmp)
-            }
-
             val outRows = insideRows + belowRows
             val out = IntArray(w * outRows)
             val line = IntArray(w)
@@ -150,9 +142,8 @@ class CoverStripCache @Inject constructor(
                 if (j < insideRows) {
                     val d = -(insideRows - j - 0.5f) / scale
                     val want = blurSigmaAt(d, size)
-                    val share = streakShare(d, size, streakInto)
                     alpha = when {
-                        !spec.inside -> if (share > 0f) 255 else 0
+                        !spec.inside -> 0
                         !spec.sharpCover -> 255
                         else -> ((want / BlurShownFrom).coerceIn(0f, 1f) * 255f).roundToInt()
                     }
@@ -164,7 +155,6 @@ class CoverStripCache @Inject constructor(
                         val f = ((want - levelSigmas[k]) / (levelSigmas[k + 1] - levelSigmas[k])).coerceIn(0f, 1f)
                         mix(levels[k], levels[k + 1], srcRow * w, f, line)
                     }
-                    if (share > 0f) mix(line, streak, 0, share, line)
                 } else {
                     alpha = 255
                     System.arraycopy(mixed, srcRow * w, line, 0, w)
