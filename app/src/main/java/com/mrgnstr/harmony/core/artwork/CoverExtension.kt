@@ -63,8 +63,12 @@ import kotlinx.coroutines.withContext
 
 /** The blur reaches this far into the cover (in all directions), growing from nothing. */
 internal const val BlurInside = 0.10f
-/** Its sigma at the cover's edge. */
-internal const val BlurInsideSigma = 0.012f
+/**
+ * Its sigma at the cover's edge: the same as the sideways blur's there ([BlurEdgeSigma]). The two were fitted separately (1.2% and
+ * 1.4%) and the switch between them sits in one row of the 1/4 layer, so a narrow bright detail stepped ~13% darker across that row
+ * (My Everything's stool legs: a faint line along the edge that the streak fade-in, linear light and the vertical mix never fixed).
+ */
+internal const val BlurInsideSigma = 0.014f
 /** How it grows over that zone: sigma = BlurInsideSigma * t^this (a slow start keeps the picture sharp longer). */
 internal const val BlurInsideCurve = 1.5f
 /**
