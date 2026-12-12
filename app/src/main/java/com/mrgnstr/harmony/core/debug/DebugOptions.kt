@@ -30,6 +30,9 @@ object DebugOptions {
     val blurSharpCover = flag("Sharp cover first")
     val scrim = flag("Darkening")
 
+    /** The animated background in 16-bit floats, upscaled and dithered in one pass (off = the old 8-bit path). */
+    val flowFloat = flag("Float background")
+
     /** About one level of noise over the blurred background (see Modifier.dither), against banding on dark covers. */
     val dither = flag("Dither")
 

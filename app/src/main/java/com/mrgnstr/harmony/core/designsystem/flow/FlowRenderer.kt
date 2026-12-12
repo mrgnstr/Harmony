@@ -6,14 +6,18 @@ import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
+import android.graphics.ColorSpace
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Shader
+import android.os.Build
+import android.util.Half
 import com.mrgnstr.harmony.R
 import com.mrgnstr.harmony.core.artwork.StackBlur
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.ShortBuffer
 import kotlin.math.PI
 import kotlin.math.acos
 import kotlin.math.cos
@@ -34,6 +38,10 @@ import kotlin.math.sqrt
  *     the middle 80% only;
  *  4. a grade fitted to Apple Music for Android (see the constants): saturation, scale and offset per mode, clamped to [0.07, 0.97].
  * Everything is drawn small and upscaled with bilinear filtering by the caller, which is what makes the blur cheap.
+ *
+ * With [highPrecision] (Android 13+) every stage is a 16-bit float bitmap (sRGB-encoded, so the grade means the same) and the blur runs in
+ * floats; [FlowBackground] then upscales and dithers in one shader. In 8 bits the frame was rounded five times (copies, each of the
+ * blur's six integer passes, the warp, the grade, whose 0.6 scale left ~150 levels) before being stretched ~8x: wide bands.
  */
 data class FlowParams(
     val dark: Boolean = true,
@@ -99,18 +107,25 @@ internal class FlowRenderer(
     val height: Int,
     fullWidth: Int,
     fullHeight: Int,
+    /** Every stage in 16-bit floats (see the class comment); needs [HighPrecisionSupported]. */
+    val highPrecision: Boolean,
 ) {
-    private val rotation = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    private fun newBitmap(width: Int, height: Int): Bitmap = newBitmap(width, height, highPrecision)
+    private val rotation = newBitmap(width, height)
     private val rotationCanvas = Canvas(rotation)
-    private val blurred = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    private val blurred = newBitmap(width, height)
     private val pixels = IntArray(width * height)
+    // The float path's working memory: half-float RGBA as the bitmaps hold it, and the picture as float planes for the blur.
+    private val halves = if (highPrecision) ShortBuffer.allocate(width * height * 4) else null
+    private val planes = if (highPrecision) Array(3) { FloatArray(width * height) } else null
+    private val planeTmp = if (highPrecision) FloatArray(width * height) else null
     // Private to the render thread: the mesh is drawn here and graded. What is shown ([front]) is always a NEW bitmap made from the result:
     // the screen draws a bitmap a frame or two after it was handed over (the render thread records it, the GPU reads it later), so reusing
     // two bitmaps let the next frame be cleared and half drawn while the GPU still read the last one, which flashed black and partial frames.
-    private val work = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    private val work = newBitmap(width, height)
 
-    /** The last finished frame. */
-    @Volatile var front: Bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    /** The last finished frame (a 16-bit float bitmap with [highPrecision]). */
+    @Volatile var front: Bitmap = newBitmap(width, height)
         private set
 
     private val artPaint = Paint().apply { isFilterBitmap = false }
@@ -147,6 +162,16 @@ internal class FlowRenderer(
     fun render(time: Double, params: FlowParams) {
         applyScale(params.scale)
         spin(time, params)
+        if (highPrecision) {
+            readPlanes(rotation)
+            for (plane in planes!!) boxBlur(plane, planeTmp!!, blurRadius)
+            writePlanes(blurred)
+            warp(work, time, params)
+            readPlanes(work)
+            gradePlanes(params)
+            front = newBitmap(width, height).also { writePlanes(it) }
+            return
+        }
         rotation.getPixels(pixels, 0, width, 0, 0, width, height)
         StackBlur.blur(pixels, width, height, blurRadius)
         blurred.setPixels(pixels, 0, width, 0, 0, width, height)
@@ -154,6 +179,73 @@ internal class FlowRenderer(
         warp(work, time, params)
         grade(work, params)
         front = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+    }
+
+    /** [bitmap] (opaque, half-float RGBA) into [planes]. */
+    private fun readPlanes(bitmap: Bitmap) {
+        val buf = halves!!
+        buf.clear()
+        bitmap.copyPixelsToBuffer(buf)
+        val (r, g, b) = planes!!
+        for (i in r.indices) {
+            r[i] = Half.toFloat(buf.get(i * 4))
+            g[i] = Half.toFloat(buf.get(i * 4 + 1))
+            b[i] = Half.toFloat(buf.get(i * 4 + 2))
+        }
+    }
+
+    /** [planes] into [bitmap] (opaque). */
+    private fun writePlanes(bitmap: Bitmap) {
+        val buf = halves!!
+        val (r, g, b) = planes!!
+        val one = Half.toHalf(1f)
+        for (i in r.indices) {
+            buf.put(i * 4, Half.toHalf(r[i]))
+            buf.put(i * 4 + 1, Half.toHalf(g[i]))
+            buf.put(i * 4 + 2, Half.toHalf(b[i]))
+            buf.put(i * 4 + 3, one)
+        }
+        buf.rewind()
+        bitmap.copyPixelsFromBuffer(buf)
+    }
+
+    /** The same three box passes each way as [StackBlur], in floats (no rounding, and no darkening from integer division). */
+    private fun boxBlur(plane: FloatArray, tmp: FloatArray, radius: Int) {
+        if (radius < 1) return
+        repeat(3) {
+            boxPass(plane, tmp, radius, horizontal = true)
+            boxPass(tmp, plane, radius, horizontal = false)
+        }
+    }
+
+    private fun boxPass(src: FloatArray, dst: FloatArray, r: Int, horizontal: Boolean) {
+        val lines = if (horizontal) height else width
+        val len = if (horizontal) width else height
+        val step = if (horizontal) 1 else width
+        val window = 1f / (2 * r + 1)
+        for (line in 0 until lines) {
+            val base = if (horizontal) line * width else line
+            var sum = 0f
+            for (i in -r..r) sum += src[base + i.coerceIn(0, len - 1) * step]
+            for (i in 0 until len) {
+                dst[base + i * step] = sum * window
+                sum += src[base + (i + r + 1).coerceAtMost(len - 1) * step] - src[base + (i - r).coerceAtLeast(0) * step]
+            }
+        }
+    }
+
+    /** [grade] on the float planes. */
+    private fun gradePlanes(params: FlowParams) {
+        val scale = if (params.dark) DarkScale else LightScale
+        val offset = if (params.dark) DarkOffset else LightOffset
+        val saturation = if (params.dark) DarkGradeSaturation else LightGradeSaturation
+        val (r, g, b) = planes!!
+        for (i in r.indices) {
+            val l = 0.30f * r[i] + 0.59f * g[i] + 0.11f * b[i]
+            r[i] = ((l + saturation * (r[i] - l)) * scale + offset).coerceIn(Floor, Top)
+            g[i] = ((l + saturation * (g[i] - l)) * scale + offset).coerceIn(Floor, Top)
+            b[i] = ((l + saturation * (b[i] - l)) * scale + offset).coerceIn(Floor, Top)
+        }
     }
 
     private fun spin(time: Double, params: FlowParams) {
@@ -240,7 +332,17 @@ internal class FlowRenderer(
         }
     }
 
-    private companion object {
+    companion object {
+        /** The float path is upscaled and dithered in one shader by [FlowBackground], which needs Android 13. */
+        val HighPrecisionSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+
+        /** A working bitmap: 16-bit float, sRGB-encoded (not linear: the grade is fitted in sRGB), or 8-bit. */
+        private fun newBitmap(width: Int, height: Int, highPrecision: Boolean): Bitmap = if (highPrecision) {
+            Bitmap.createBitmap(width, height, Bitmap.Config.RGBA_F16, false, ColorSpace.get(ColorSpace.Named.EXTENDED_SRGB))
+        } else {
+            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        }
+
         /** Gaussian sigma as a fraction of the target's diagonal, in full-size pixels. */
         const val SigmaPerDiagonal = 0.04539470697716646
         /** Seconds per revolution at interval 1 (Apple: interval x 120 / 90 / 70). */

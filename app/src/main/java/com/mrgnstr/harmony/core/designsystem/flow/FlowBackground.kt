@@ -1,8 +1,11 @@
 package com.mrgnstr.harmony.core.designsystem.flow
 
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.RuntimeShader
+import android.graphics.Shader
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -27,6 +30,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
+import com.mrgnstr.harmony.core.debug.DebugOptions
 import com.mrgnstr.harmony.core.designsystem.dither
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
@@ -78,9 +82,10 @@ fun FlowBackground(
 private fun FlowLayer(art: Bitmap, size: IntSize, params: FlowParams, fps: Int, fade: (() -> Float)?) {
     val context = LocalContext.current
     val current by rememberUpdatedState(params)
-    val renderer = remember(art, size) {
+    val highPrecision = FlowRenderer.HighPrecisionSupported && DebugOptions.flowFloat.on
+    val renderer = remember(art, size, highPrecision) {
         val h = (RenderWidth * size.height.toFloat() / size.width).toInt().coerceAtLeast(16)
-        FlowRenderer(FlowMeshData.get(context), art, RenderWidth, h, size.width, size.height)
+        FlowRenderer(FlowMeshData.get(context), art, RenderWidth, h, size.width, size.height, highPrecision)
     }
     var tick by remember(renderer) { mutableIntStateOf(0) }
     LaunchedEffect(renderer, fps) {
@@ -104,6 +109,25 @@ private fun FlowLayer(art: Bitmap, size: IntSize, params: FlowParams, fps: Int, 
             tick++
         }
     }
+    if (renderer.highPrecision) {
+        // The float frame upscaled and dithered in one pass, drawn straight to the screen: no 8-bit layer in between (the fade is in the
+        // shader too, a graphicsLayer alpha would be one), so the dither works on the smooth float values and the bands are gone.
+        val paint = remember { Paint() }
+        val shader = remember { RuntimeShader(UpscaleDitherAgsl) }
+        Canvas(Modifier.fillMaxSize()) {
+            tick // read: invalidates the draw when a frame is ready
+            val frame = renderer.front
+            shader.setInputShader("frame", BitmapShader(frame, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+                filterMode = BitmapShader.FILTER_MODE_LINEAR
+            })
+            shader.setFloatUniform("scale", frame.width / this.size.width, frame.height / this.size.height)
+            shader.setFloatUniform("alpha", fade?.invoke()?.coerceIn(0f, 1f) ?: 1f)
+            shader.setFloatUniform("levels", if (DebugOptions.dither.on) FlowDitherLevels else 0f)
+            paint.shader = shader
+            drawIntoCanvas { it.nativeCanvas.drawRect(0f, 0f, this.size.width, this.size.height, paint) }
+        }
+        return
+    }
     val paint = remember { Paint(Paint.FILTER_BITMAP_FLAG) }
     Canvas(Modifier.fillMaxSize().then(if (fade != null) Modifier.graphicsLayer { alpha = fade() } else Modifier).dither()) {
         tick // read: invalidates the draw when a frame is ready
@@ -112,3 +136,26 @@ private fun FlowLayer(art: Bitmap, size: IntSize, params: FlowParams, fps: Int, 
         }
     }
 }
+
+/** Triangular noise of this many 8-bit levels, added to the float frame before it is written to the 8-bit screen. */
+private const val FlowDitherLevels = 1f
+
+// The small float frame, bilinear, at screen resolution, plus triangular dither (two independent hashes) and the fade-in alpha.
+private const val UpscaleDitherAgsl = """
+uniform shader frame;
+uniform float2 scale;
+uniform float alpha;
+uniform float levels;
+
+float hash(float2 p) {
+    float3 p3 = fract(float3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+half4 main(float2 p) {
+    float3 c = float3(frame.eval(p * scale).rgb);
+    float n = (hash(p) + hash(p + float2(17.0, 31.0)) - 1.0) * levels / 255.0;
+    return half4(half3(clamp(c + n, 0.0, 1.0)) * half(alpha), half(alpha));
+}
+"""
