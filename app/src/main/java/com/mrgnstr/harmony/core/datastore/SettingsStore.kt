@@ -81,6 +81,13 @@ class SettingsStore @Inject constructor(@ApplicationContext private val context:
 
     suspend fun setNowPlayingAlwaysDark(on: Boolean) { context.settingsDataStore.edit { it[nowPlayingAlwaysDarkKey] = on } }
 
+    private val blurIntoCoverKey = intPreferencesKey("blur_into_cover_pct")
+
+    /** How far the full-screen cover's blur reaches into it, a percentage of its height (0 = off). See core/artwork/CoverExtension. */
+    val blurIntoCover: Flow<Int> = context.settingsDataStore.data.map { (it[blurIntoCoverKey] ?: 10).coerceIn(0, 50) }
+
+    suspend fun setBlurIntoCover(pct: Int) { context.settingsDataStore.edit { it[blurIntoCoverKey] = pct.coerceIn(0, 50) } }
+
     private val nowPlayingClassicKey = booleanPreferencesKey("now_playing_classic")
 
     /** Now Playing as a traditional player: an inset cover on a plain Material surface, coloured from the cover like the album page. Off by default. */

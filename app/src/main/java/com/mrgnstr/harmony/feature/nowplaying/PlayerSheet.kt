@@ -269,6 +269,7 @@ fun PlayerSheet(
     val showAudioInfo = viewModel.showAudioInfo.collectAsStateWithLifecycle().value
     val alwaysDark = viewModel.alwaysDark.collectAsStateWithLifecycle().value
     val classic = viewModel.classicLayout.collectAsStateWithLifecycle().value && schemes != null
+    val insideShare = viewModel.blurIntoCover.collectAsStateWithLifecycle().value / 100f
     val classicRadius = viewModel.classicCoverRadius.collectAsStateWithLifecycle().value.dp
     val flowSetting = viewModel.flowBackground.collectAsStateWithLifecycle().value
     // Classic: the animated background keeps the cover layout but takes the main mode's controls (light, over the flow), not the Material scheme.
@@ -365,7 +366,7 @@ fun PlayerSheet(
         // The blur bitmaps (where the live blur is off) are built for this song and the ones about to play, whether or not Now Playing
         // is open, so a song change or opening the player finds them ready.
         val shaderBlur = com.mrgnstr.harmony.core.designsystem.realTimeBlur()
-        val specOf = com.mrgnstr.harmony.core.artwork.rememberCoverStripSpecFactory()
+        val specOf = com.mrgnstr.harmony.core.artwork.rememberCoverStripSpecFactory(insideShare)
         val upcoming = viewModel.queue.collectAsStateWithLifecycle().value.upcoming.take(PrewarmAhead).map { it.songId to it.albumId }
         if (!classic && (!shaderBlur || !liveBlur)) {
             val wPx = screenW.roundToInt(); val hPx = screenH.roundToInt()
@@ -730,7 +731,7 @@ fun PlayerSheet(
                     if (showFull && sceneShown) {
                         CoverExtension(
                             songId = songId, albumId = snap.albumId, cover = cover,
-                            coverTopPx = fullArtY, coverSizePx = fullArt, load = viewModel::coverStrips, ready = viewModel::coverStripsIfReady,
+                            coverTopPx = fullArtY, coverSizePx = fullArt, blurInside = insideShare, load = viewModel::coverStrips, ready = viewModel::coverStripsIfReady,
                         )
                         sceneScrim()
                     }
@@ -813,7 +814,7 @@ fun PlayerSheet(
                         ) {
                             CoverExtension(
                                 songId = songId, albumId = snap.albumId, cover = cover,
-                                coverTopPx = fullArtY, coverSizePx = fullArt, load = viewModel::coverStrips,
+                                coverTopPx = fullArtY, coverSizePx = fullArt, blurInside = insideShare, load = viewModel::coverStrips,
                             )
                             sceneScrim()
                         }

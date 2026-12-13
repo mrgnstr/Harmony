@@ -191,6 +191,10 @@ class NowPlayingViewModel @Inject constructor(
     val alwaysDark: StateFlow<Boolean> = settings.nowPlayingAlwaysDark
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
+    /** How far the full-screen cover's blur reaches into it, as a percentage of its height (0 = off). */
+    val blurIntoCover: StateFlow<Int> = settings.blurIntoCover
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 10)
+
 
     /** The playing song's artist credit split into artists (a collaboration names several); the artist link asks which when there are. */
     val artists: StateFlow<List<String>> = combine(player.state.map { it.artist }.distinctUntilChanged(), libraryRepository.artistIndex) { credit, index ->

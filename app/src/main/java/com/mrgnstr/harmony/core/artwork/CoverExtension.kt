@@ -61,8 +61,10 @@ import kotlinx.coroutines.withContext
 // size H, so it looks the same at any size. Live: a few fixed gaussian levels faded in by distance (API 33+, see [EdgeBlur]);
 // CoverStripCache builds the same on the CPU from these constants for everything else.
 
-/** The blur reaches this far into the cover (in all directions), growing from nothing. */
+/** The blur reaches this far into the cover by default (in all directions), growing from nothing: the setting adjusts it. */
 internal const val BlurInside = 0.10f
+/** The most the blur-into-cover setting can reach, as a share of H (the setting's maximum). 0 turns the layer off. */
+internal const val BlurInsideMax = 0.5f
 /**
  * Its sigma at the cover's edge: the same as the sideways blur's there ([BlurEdgeSigma]). The two were fitted separately (1.2% and
  * 1.4%) and the switch between them sits in one row of the 1/4 layer, so a narrow bright detail stepped ~13% darker across that row
@@ -73,9 +75,10 @@ internal const val BlurInsideSigma = 0.014f
 internal const val BlurInsideCurve = 1.5f
 /**
  * Outside the cover the stretched row is blurred sideways: sigma = BlurEdgeSigma + BlurGrowth * t^BlurGrowthCurve (t = distance over
- * H), at most BlurMaxSigma (reached about 0.2 H out). Re-fitted 2026-12-12 with robust fits over 11 covers; the first fit (1.5% + 0.3 px
- * per px, up to 7%) was 1.3-1.4x too strong in the middle (covers Apple blurs in linear light fit badly in sRGB and pulled it up).
- * These are true sigmas: Android's blur takes a radius ([radiusOf]).
+ * H), capped at BlurMaxSigma (Apple's cap, ~0.2 H out). Re-fitted 2026-12-12 with robust fits over 11 covers; the first fit
+ * (1.5% + 0.3 px per px, up to 7%) was 1.3-1.4x too strong in the middle (covers Apple blurs in linear light fit badly in sRGB and
+ * pulled it up). These are true sigmas: Android's blur takes a radius ([radiusOf]). Past these a stronger far gaussian fades in
+ * (the temporary tuning in [DebugOptions]); it is the same sideways blur, the stretched field is vertically uniform.
  */
 internal const val BlurEdgeSigma = 0.014f
 internal const val BlurGrowth = 0.49f
@@ -84,8 +87,10 @@ internal const val BlurMaxSigma = 0.065f
 /**
  * The least blur the 1/[LiveBlurDownscale] layer may show (low-res px): less, and its pixels show as 4 px blocks once it is scaled
  * up. The base level inside the cover has it, and the layer only replaces the sharp cover once the wanted blur passes it.
+ * 1.2 (4.8 screen px) hides the grid on detailed and animated covers; at 0.8 the blocks showed through the weak blur near the
+ * cover's inner edge (the reason the inside was once split into its own full-resolution layer, which then left an edge seam).
  */
-internal const val LowResFloor = 0.8f
+internal const val LowResFloor = 1.2f
 /** The blurred layer replaces the sharp cover once the blur passes this many screen px: [LowResFloor] in screen px. */
 internal const val BlurShownFrom = LowResFloor * 4f
 
@@ -94,12 +99,22 @@ internal const val StretchRows = 3f
 /** The live blur is computed at 1/this of the screen resolution in each direction. */
 internal const val LiveBlurDownscale = 4f
 
-/** The sigma wanted at [d] px from the cover's edge (negative: inside the cover) around a cover [size] px high. */
-internal fun blurSigmaAt(d: Float, size: Float): Float = if (d <= 0f) {
-    val t = ((d + BlurInside * size) / (BlurInside * size)).coerceIn(0f, 1f)
-    BlurInsideSigma * size * t.pow(BlurInsideCurve)
-} else {
-    minOf(BlurEdgeSigma * size + BlurGrowth * size * (d / size).pow(BlurGrowthCurve), BlurMaxSigma * size)
+/**
+ * The sigma wanted at [d] px from the cover's edge (negative: inside the cover) around a cover [size] px high. [inside] is the
+ * zone's share of H (0 = none, the layer off).
+ */
+internal fun blurSigmaAt(d: Float, size: Float, inside: Float): Float {
+    if (d <= 0f) {
+        val zone = inside * size
+        return if (zone <= 0f) 0f else {
+            val t = ((d + zone) / zone).coerceIn(0f, 1f)
+            BlurInsideSigma * size * t.pow(BlurInsideCurve)
+        }
+    }
+    val near = minOf(BlurEdgeSigma * size + BlurGrowth * size * (d / size).pow(BlurGrowthCurve), BlurMaxSigma * size)
+    if (!DebugOptions.farBlurOn) return near
+    val t = ((d / size - DebugOptions.farBlurStart) / DebugOptions.farBlurRamp.coerceAtLeast(0.001f)).coerceIn(0f, 1f)
+    return near + (DebugOptions.farBlurSigma * size - near) * (t * t * (3f - 2f * t))
 }
 
 /**
@@ -239,6 +254,7 @@ fun CoverExtension(
     cover: CoverTransition,
     coverTopPx: Float,
     coverSizePx: Float,
+    blurInside: Float,
     load: suspend (CoverStripSpec) -> CoverStrips?,
     modifier: Modifier = Modifier,
     ready: (CoverStripSpec) -> CoverStrips? = { null },
@@ -251,18 +267,18 @@ fun CoverExtension(
         if (live) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 // The box on each side reaches into the cover by the blur's zone plus room for its kernel.
-                val reach = (BlurInside + 3f * BlurInsideSigma) * coverSizePx + 2f * LiveBlurDownscale
+                val reach = (blurInside + 3f * BlurInsideSigma) * coverSizePx + 2f * LiveBlurDownscale
                 if (coverBottom < h - 1f) {
                     val y0 = (coverBottom - reach).coerceAtLeast(0f)
-                    EdgeBlur(cover, coverTopPx, coverSizePx, w, y0, h, coverBottom - y0, below = true)
+                    EdgeBlur(cover, coverTopPx, coverSizePx, w, y0, h, coverBottom, below = true, blurInside = blurInside)
                 }
                 if (coverTopPx > 1f) {
                     val y1 = (coverTopPx + reach).coerceAtMost(h)
-                    EdgeBlur(cover, coverTopPx, coverSizePx, w, 0f, y1, coverTopPx, below = false)
+                    EdgeBlur(cover, coverTopPx, coverSizePx, w, 0f, y1, coverTopPx, below = false, blurInside = blurInside)
                 }
             }
         } else {
-            PrecomputedExtension(songId, albumId, coverTopPx, coverBottom, w, h, load, ready)
+            PrecomputedExtension(songId, albumId, coverTopPx, coverBottom, w, h, blurInside, load, ready)
         }
     }
 }
@@ -272,17 +288,18 @@ fun CoverExtension(
  * [topPx] / [bottomPx]. The player builds the same one for the songs coming up, so their bitmaps are in the cache beforehand.
  */
 @Composable
-fun rememberCoverStripSpecFactory(): (Long, Long, Int, Int, Int, Int) -> CoverStripSpec {
+fun rememberCoverStripSpecFactory(blurInside: Float): (Long, Long, Int, Int, Int, Int) -> CoverStripSpec {
     val inside = DebugOptions.blurInside.on
     val outside = DebugOptions.blurOutside.on
     val edgeVertical = DebugOptions.blurEdgeVertical.on
     val sharpCover = DebugOptions.blurSharpCover.on
-    return remember(inside, outside, edgeVertical, sharpCover) {
+    return remember(inside, outside, edgeVertical, sharpCover, blurInside) {
         { songId, albumId, width, height, top, bottom ->
             CoverStripSpec(
                 songId, albumId, width, coverPx = bottom - top,
                 aboveCoverPx = top.coerceAtLeast(0), belowCoverPx = (height - bottom).coerceAtLeast(0),
                 inside = inside, outside = outside, edgeVertical = edgeVertical, sharpCover = sharpCover,
+                insideShare = blurInside,
             )
         }
     }
@@ -297,6 +314,7 @@ private fun PrecomputedExtension(
     coverBottom: Float,
     w: Float,
     h: Float,
+    blurInside: Float,
     load: suspend (CoverStripSpec) -> CoverStrips?,
     ready: (CoverStripSpec) -> CoverStrips?,
 ) {
@@ -306,7 +324,7 @@ private fun PrecomputedExtension(
     val width = w.roundToInt()
     val height = h.roundToInt()
     // The debug switches apply here too (inside the factory), so the two paths can be compared layer by layer.
-    val specOf = rememberCoverStripSpecFactory()
+    val specOf = rememberCoverStripSpecFactory(blurInside)
     val spec = remember(specOf, songId, albumId, width, height, top, bottom) { specOf(songId, albumId, width, height, top, bottom) }
     val insidePx = spec.insidePx
     // Starts with the bitmaps if they were built in advance, so there is nothing to fade in.
@@ -345,7 +363,10 @@ private fun PrecomputedExtension(
  * as at the edge, which mixes in the cover's last rows there just as the inside blur does: without it the first row outside was
  * the bare last row and the last row inside an average of several, a visible seam). Over the sharp cover the whole layer only
  * shows once the blur is past [BlurShownFrom] ([ShownAgsl]). At 1/[LiveBlurDownscale] resolution, scaled up.
- * The box spans screen y [y0]..[y1]; [edgeY] is the cover's edge in the box's own coordinates.
+ * The inside and outside regions share ONE layer, so their complementary masks meet inside it with no seam. Splitting the inside
+ * into its own full-resolution layer looked crisper but left a one-pixel line where the two composited layers met; the pixelation
+ * it fixed is gone instead by keeping the low-resolution base blur ([LowResFloor]) wide enough to hide the upscaled grid.
+ * The box spans screen y [boxTopPx]..[boxBottomPx]; [edgeScreenPx] is the cover's edge in screen coordinates.
  * Debug switches: Blur into cover, Sideways blur, Vertical blur at edge, Sharp cover first.
  */
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
@@ -355,63 +376,80 @@ private fun EdgeBlur(
     coverTopPx: Float,
     coverSizePx: Float,
     widthPx: Float,
-    y0: Float,
-    y1: Float,
-    edgeY: Float,
+    boxTopPx: Float,
+    boxBottomPx: Float,
+    edgeScreenPx: Float,
     below: Boolean,
+    blurInside: Float,
 ) {
     val density = LocalDensity.current
     val q = LiveBlurDownscale
-    val boxHeightPx = y1 - y0
-    val lowW = widthPx / q
-    val lowH = boxHeightPx / q
-    val sizeLow = coverSizePx / q
+    val layerW = widthPx / q
+    val layerH = (boxBottomPx - boxTopPx) / q
+    val sizeLayer = coverSizePx / q
+    val edgeY = (edgeScreenPx - boxTopPx) / q
     val inside = DebugOptions.blurInside.on
     val outside = DebugOptions.blurOutside.on
     val edgeVertical = DebugOptions.blurEdgeVertical.on
     val sharpCover = DebugOptions.blurSharpCover.on
-    val levels = remember(sizeLow, edgeY, below, inside, outside, edgeVertical) {
-        // Sigmas in low-res px. The first level of each set is its base (opaque wherever its region is).
-        val insideSigma = BlurInsideSigma * sizeLow
-        // Without the blur into the cover its base level stays (unblurred), so the layer has no transparent gap at the edge.
-        val insideSet = if (inside) {
+    // The setting reaches into the cover unless it is 0, and the debug switch can force the layer off.
+    val insideActive = inside && blurInside > 0f
+    // The far gaussian's tuning (the temporary sliders in the cover overlay; see [DebugOptions]).
+    val farOn = outside && DebugOptions.farBlurOn
+    val farStart = DebugOptions.farBlurStart
+    val farSigma = DebugOptions.farBlurSigma
+    val farRamp = DebugOptions.farBlurRamp
+    val farCurve = DebugOptions.farBlurCurve
+    val levels = remember(sizeLayer, edgeY, below, insideActive, outside, edgeVertical, blurInside, farOn, farStart, farSigma, farRamp, farCurve) {
+        // Sigmas in layer px. The first level of each set is its base (opaque wherever its region is).
+        val insideSigma = BlurInsideSigma * sizeLayer
+        // Without the blur into the cover its base level stays (a little blurred), so the layer has no transparent gap at the edge.
+        val insideSet = if (insideActive) {
             listOf(LowResFloor, maxOf(insideSigma / 3f, LowResFloor + 0.3f), maxOf(insideSigma * 2f / 3f, LowResFloor + 0.6f), maxOf(insideSigma, LowResFloor + 0.9f))
         } else {
             listOf(LowResFloor)
         }
-        val outsideSet = if (outside) listOf(BlurEdgeSigma, 0.025f, 0.04f, BlurMaxSigma).map { it * sizeLow } else listOf(0f)
+        val outsideSet = if (outside) listOf(BlurEdgeSigma, 0.025f, 0.04f, BlurMaxSigma).map { it * sizeLayer } else listOf(0f)
         val vertical = if (edgeVertical) insideSigma else 0f
-        fun level(region: Int, set: List<Float>, k: Int): Pair<androidx.compose.ui.graphics.RenderEffect, Brush> {
+        fun level(region: Int, set: List<Float>, k: Int, far: Boolean = false): Pair<androidx.compose.ui.graphics.RenderEffect, Brush> {
             val sigma = set[k].coerceAtLeast(0.01f)
             val sigmaY = if (region == 0) sigma else vertical.coerceAtLeast(0.01f)
             val effect = android.graphics.RenderEffect.createBlurEffect(radiusOf(sigma), radiusOf(sigmaY), Shader.TileMode.CLAMP).asComposeRenderEffect()
             val mask = RuntimeShader(LevelAgsl).apply {
-                setWantUniforms(edgeY / q, below, sizeLow)
+                setWantUniforms(edgeY, below, sizeLayer, blurInside)
                 setFloatUniform("region", region.toFloat())
                 setFloatUniform("lo", if (k == 0) -1f else set[k - 1])
                 setFloatUniform("hi", set[k])
+                setFloatUniform("far", if (far) 1f else 0f)
+                setFloatUniform("farFrom", farStart)
+                setFloatUniform("farRamp", farRamp)
+                setFloatUniform("farCurve", farCurve)
+                setFloatUniform("halfW", layerW / 2f)
             }
             return effect to ShaderBrush(mask)
         }
-        insideSet.indices.map { level(0, insideSet, it) } + outsideSet.indices.map { level(1, outsideSet, it) }
+        val near = insideSet.indices.map { level(0, insideSet, it) } + outsideSet.indices.map { level(1, outsideSet, it) }
+        // The far gaussian fades in by distance (share of H), not by the wanted sigma, so its start and ramp are independent.
+        val far = if (farOn && farSigma > 0f) listOf(level(1, listOf(farSigma * sizeLayer), 0, far = true)) else emptyList()
+        near + far
     }
-    val shown = remember(sizeLow, edgeY, below, inside, sharpCover) {
+    val shown = remember(sizeLayer, edgeY, below, insideActive, sharpCover, blurInside) {
         ShaderBrush(RuntimeShader(ShownAgsl).apply {
-            setWantUniforms(edgeY / q, below, sizeLow)
-            setFloatUniform("mode", if (!inside) 1f else if (!sharpCover) 2f else 0f)
+            setWantUniforms(edgeY, below, sizeLayer, blurInside)
+            setFloatUniform("mode", if (!insideActive) 1f else if (!sharpCover) 2f else 0f)
             setFloatUniform("shownFrom", BlurShownFrom / q)
         })
     }
     Box(
         Modifier
-            .offset { IntOffset(0, y0.roundToInt()) }
-            .size(with(density) { widthPx.toDp() }, with(density) { boxHeightPx.toDp() })
+            .offset { IntOffset(0, boxTopPx.roundToInt()) }
+            .size(with(density) { widthPx.toDp() }, with(density) { (boxBottomPx - boxTopPx).toDp() })
             .clipToBounds(),
     ) {
         Box(
             Modifier
                 .wrapContentSize(Alignment.TopStart, unbounded = true)
-                .size(with(density) { lowW.toDp() }, with(density) { lowH.toDp() })
+                .size(with(density) { layerW.toDp() }, with(density) { layerH.toDp() })
                 .graphicsLayer {
                     scaleX = q; scaleY = q
                     transformOrigin = TransformOrigin(0f, 0f)
@@ -420,7 +458,7 @@ private fun EdgeBlur(
         ) {
             levels.forEach { (effect, mask) ->
                 Box(Modifier.fillMaxSize().effectThenMask(effect, mask)) {
-                    StretchedCover(cover, coverTopPx / q, sizeLow, y0 / q, y1 / q, lowW, below)
+                    StretchedCover(cover, coverTopPx / q, sizeLayer, boxTopPx / q, boxBottomPx / q, layerW, below, q)
                 }
             }
         }
@@ -428,11 +466,11 @@ private fun EdgeBlur(
 }
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-private fun RuntimeShader.setWantUniforms(edgeY: Float, below: Boolean, size: Float) {
+private fun RuntimeShader.setWantUniforms(edgeY: Float, below: Boolean, size: Float, insideShare: Float) {
     setFloatUniform("edgeY", edgeY)
     setFloatUniform("dir", if (below) 1f else -1f)
     setFloatUniform("size", size)
-    setFloatUniform("inside", BlurInside)
+    setFloatUniform("inside", insideShare)
     setFloatUniform("insideSigma", BlurInsideSigma)
     setFloatUniform("insideCurve", BlurInsideCurve)
     setFloatUniform("edgeSigma", BlurEdgeSigma)
@@ -443,17 +481,19 @@ private fun RuntimeShader.setWantUniforms(edgeY: Float, below: Boolean, size: Fl
 
 /**
  * The cover at its exact place and size, with its last row ([StretchRows] screen px) stretched over the space beyond the edge on
- * this side ([y1] below, [y0] above). All in the low-resolution layer's pixels.
+ * this side ([y1] below, [y0] above). All in the layer's pixels, [q] screen px each.
  */
 @Composable
-private fun StretchedCover(cover: CoverTransition, coverTop: Float, coverSize: Float, y0: Float, y1: Float, width: Float, below: Boolean) {
+private fun StretchedCover(cover: CoverTransition, coverTop: Float, coverSize: Float, y0: Float, y1: Float, width: Float, below: Boolean, q: Float) {
     val density = LocalDensity.current
     val tile = Modifier
         .wrapContentSize(Alignment.TopStart, unbounded = true)
         .size(with(density) { width.toDp() }, with(density) { coverSize.toDp() })
     val space = (if (below) y1 - (coverTop + coverSize) else coverTop - y0) + 1f
-    val rows = StretchRows / LiveBlurDownscale
-    if (space > 0f) {
+    val rows = StretchRows / q
+    // More than the 1 px guard means there is real room beyond the edge to stretch into (an inside-cover layer has none: it stops
+    // at the edge).
+    if (space > 1f) {
         // Mirrored about a line one pixel inside the cover, under it: where the edge falls between two pixels, the cover and an
         // extension meeting exactly at the edge each half-cover the pixel on it, and the gap shows as a thin line across the screen.
         CoverBox(
@@ -484,7 +524,8 @@ uniform float maxSigma;
 float s(float2 p) { return (p.y - edgeY) * dir; }
 float want(float d) {
     if (d <= 0.0) {
-        float t = clamp((d + inside * size) / (inside * size), 0.0, 1.0);
+        float zone = max(inside * size, 0.001);
+        float t = clamp((d + inside * size) / zone, 0.0, 1.0);
         return insideSigma * size * pow(t, insideCurve);
     }
     return min(edgeSigma * size + growth * size * pow(d / size, growthCurve), maxSigma * size);
@@ -492,23 +533,39 @@ float want(float d) {
 """
 
 // Alpha of one blur level: only inside the cover for region 0, only outside it for region 1; a region's first level (lo < 0)
-// everywhere in it, each one after faded in as the wanted sigma goes from the level below (lo) to it (hi).
+// everywhere in it, each one after faded in as the wanted sigma goes from the level below (lo) to it (hi). The far gaussian
+// ([far] > 0.5) instead fades in by distance: [farFrom] (share of H) where it starts, over [farRamp] to full.
 private const val LevelAgsl = WantAgsl + """
 uniform float region;
 uniform float lo;
 uniform float hi;
+uniform float far;
+uniform float farFrom;
+uniform float farRamp;
+uniform float farCurve;
+uniform float halfW;
 
 half4 main(float2 p) {
     float d = s(p);
     if ((region < 0.5) != (d <= 0.0)) { return half4(0.0); }
-    float a = lo < 0.0 ? 1.0 : clamp((want(d) - lo) / max(hi - lo, 0.001), 0.0, 1.0);
+    float a;
+    if (far > 0.5) {
+        // The transition curves across the screen: [farCurve] raises where it starts (closer to the cover) towards the sides,
+        // xf^2 keeping the middle flat; negative lowers the sides instead.
+        float xf = abs(p.x - halfW) / max(halfW, 1.0);
+        float start = farFrom - farCurve * xf * xf;
+        float t = clamp((d / size - start) / max(farRamp, 0.001), 0.0, 1.0);
+        a = t * t * (3.0 - 2.0 * t);
+    } else {
+        a = lo < 0.0 ? 1.0 : clamp((want(d) - lo) / max(hi - lo, 0.001), 0.0, 1.0);
+    }
     return half4(0.0, 0.0, 0.0, a);
 }
 """
 
 // Alpha of the whole blurred layer over the sharp cover: 1 outside; inside, once the wanted sigma passes shownFrom (mode 0),
 // only one pixel in (mode 1: no blur into the cover; the pixel on a fractional edge, or it shows as a thin dark bar), or over the
-// whole inside zone (mode 2: the 1/4-resolution copy from its start).
+// whole inside zone (mode 2: the low-resolution copy from its start).
 private const val ShownAgsl = WantAgsl + """
 uniform float mode;
 uniform float shownFrom;

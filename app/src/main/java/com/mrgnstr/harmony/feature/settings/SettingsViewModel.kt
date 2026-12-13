@@ -156,6 +156,9 @@ class SettingsViewModel @Inject constructor(
     val alwaysDark: StateFlow<Boolean> = settings.nowPlayingAlwaysDark
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
     fun setAlwaysDark(on: Boolean) { viewModelScope.launch { settings.setNowPlayingAlwaysDark(on) } }
+    val blurIntoCover: StateFlow<Int> = settings.blurIntoCover
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 10)
+    fun setBlurIntoCover(pct: Int) { viewModelScope.launch { settings.setBlurIntoCover(pct) } }
 
     val classicNowPlaying: StateFlow<Boolean> = settings.nowPlayingClassic
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)

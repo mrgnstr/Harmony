@@ -7,9 +7,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -62,6 +64,13 @@ internal fun DebugOverlay(modifier: Modifier = Modifier) {
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text("Debug options")
+                    // Temporary far-blur tuning (see DebugOptions); the values are hardcoded once picked. Shares of the cover's height.
+                    Text("Far blur")
+                    DebugSwitch("Far blur", DebugOptions.farBlurOn) { DebugOptions.farBlurOn = it }
+                    DebugSlider("Start", DebugOptions.farBlurStart, 0f..0.4f) { DebugOptions.farBlurStart = it }
+                    DebugSlider("Strength", DebugOptions.farBlurSigma, 0f..0.4f) { DebugOptions.farBlurSigma = it }
+                    DebugSlider("Ramp", DebugOptions.farBlurRamp, 0.01f..0.4f) { DebugOptions.farBlurRamp = it }
+                    DebugSlider("Curve", DebugOptions.farBlurCurve, -0.3f..0.3f) { DebugOptions.farBlurCurve = it }
                     DebugOptions.all.forEach { flag -> DebugSwitch(flag.label, flag.on) { flag.on = it } }
                 }
             }
@@ -74,5 +83,16 @@ private fun DebugSwitch(label: String, checked: Boolean, onChange: (Boolean) -> 
     Row(Modifier.width(240.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         Text(label)
         Switch(checked, onChange)
+    }
+}
+
+@Composable
+private fun DebugSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
+    Column(Modifier.width(240.dp)) {
+        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+            Text(label)
+            Text("%.3f".format(value))
+        }
+        Slider(value = value, onValueChange = onChange, valueRange = range)
     }
 }

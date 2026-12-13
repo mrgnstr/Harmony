@@ -30,9 +30,11 @@ data class CoverStripSpec(
     val outside: Boolean = true,
     val edgeVertical: Boolean = true,
     val sharpCover: Boolean = true,
+    /** How far the blur reaches into the cover, as a share of the cover's height (the setting; 0 = off). */
+    val insideShare: Float = BlurInside,
 ) {
     /** How far into the cover each strip reaches (the blur's zone inside it). */
-    val insidePx: Int get() = ceil(BlurInside * coverPx).toInt()
+    val insidePx: Int get() = ceil(insideShare * coverPx).toInt()
 }
 
 /**
@@ -54,7 +56,7 @@ class CoverStripCache @Inject constructor(
     private val cache = LruCache<String, CoverStrips>(8)
 
     private fun keyOf(spec: CoverStripSpec) = with(spec) {
-        "${ArtworkKey(songId, albumId).cacheKey}|$widthPx|$coverPx|$aboveCoverPx|$belowCoverPx|$inside|$outside|$edgeVertical|$sharpCover"
+        "${ArtworkKey(songId, albumId).cacheKey}|$widthPx|$coverPx|$aboveCoverPx|$belowCoverPx|$inside|$outside|$edgeVertical|$sharpCover|$insideShare"
     }
 
     fun peek(spec: CoverStripSpec): CoverStrips? = cache.get(keyOf(spec))
@@ -106,6 +108,7 @@ class CoverStripCache @Inject constructor(
             if (spacePx < 1) return null
             val size = spec.coverPx.toFloat()
             val insideSigma = BlurInsideSigma * size
+            val insideActive = spec.inside && spec.insideShare > 0f
             val insideRows = (spec.insidePx * scale).roundToInt().coerceIn(1, h / 2)
             val padRows = ceil(3f * insideSigma * scale).toInt().coerceIn(0, h - insideRows)
             val belowRows = (spacePx * scale).roundToInt().coerceAtLeast(1)
@@ -128,7 +131,7 @@ class CoverStripCache @Inject constructor(
 
             // Inside the cover: the live blur's levels (in screen px), blended by the sigma wanted at each row.
             val levelSigmas = floatArrayOf(0f, insideSigma / 3f, insideSigma * 2f / 3f, insideSigma)
-            val levels = if (spec.inside) levelSigmas.map { if (it == 0f) scene else blurred(it, it) } else emptyList()
+            val levels = if (insideActive) levelSigmas.map { if (it == 0f) scene else blurred(it, it) } else emptyList()
             // Outside: the scene mixed vertically as much as the inside blur is at the edge, then each row blurred sideways.
             val mixed = if (spec.edgeVertical) blurred(0f, insideSigma) else scene
 
@@ -141,9 +144,9 @@ class CoverStripCache @Inject constructor(
                 val alpha: Int
                 if (j < insideRows) {
                     val d = -(insideRows - j - 0.5f) / scale
-                    val want = blurSigmaAt(d, size)
+                    val want = blurSigmaAt(d, size, spec.insideShare)
                     alpha = when {
-                        !spec.inside -> 0
+                        !insideActive -> 0
                         !spec.sharpCover -> 255
                         else -> ((want / BlurShownFrom).coerceIn(0f, 1f) * 255f).roundToInt()
                     }
@@ -160,7 +163,7 @@ class CoverStripCache @Inject constructor(
                     System.arraycopy(mixed, srcRow * w, line, 0, w)
                     if (spec.outside) {
                         val d = (j - insideRows + 0.5f) / scale
-                        Gaussian.line(line, 0, 1, w, blurSigmaAt(d, size) * scale, tmp)
+                        Gaussian.line(line, 0, 1, w, blurSigmaAt(d, size, spec.insideShare) * scale, tmp)
                     }
                 }
                 for (x in 0 until w) out[dstBase + x] = (alpha shl 24) or (line[x] and 0xFFFFFF)
