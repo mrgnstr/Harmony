@@ -21,22 +21,11 @@ object DebugOptions {
     /** The Now Playing cover's switches panel (swipe sideways on the cover to hide it). */
     var overlayVisible by mutableStateOf(true)
 
-    /**
-     * Temporary far-blur tuning, edited by the sliders at the top of the cover overlay (not the Settings list) and not saved.
-     * Start, strength and ramp are shares of the cover's height H: where the far gaussian begins fading in, how soft it gets, and
-     * how far the fade takes. Once the values are picked they get hardcoded into CoverExtension and this goes away.
-     */
-    var farBlurOn by mutableStateOf(true)
-    var farBlurStart by mutableStateOf(0.12f)
-    var farBlurSigma by mutableStateOf(0.14f)
-    var farBlurRamp by mutableStateOf(0.12f)
-    /** How much the far blur's start curves across the screen: positive comes in higher at the sides, negative higher in the middle. */
-    var farBlurCurve by mutableStateOf(0f)
-
     // The blur around the Now Playing cover (CoverExtension / CoverStripCache). Off = what is left without that layer
     // (all off: the cover with its last row stretched, unblurred).
     val blurInside = flag("Blur into cover")
     val blurOutside = flag("Sideways blur")
+    val blurFar = flag("Far blur")
     val blurEdgeVertical = flag("Vertical blur at edge")
     val blurSharpCover = flag("Sharp cover first")
     val scrim = flag("Darkening")

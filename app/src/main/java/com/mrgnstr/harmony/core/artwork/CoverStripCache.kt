@@ -7,7 +7,9 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.ceil
+import kotlin.math.exp
 import kotlin.math.floor
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -30,24 +32,33 @@ data class CoverStripSpec(
     val outside: Boolean = true,
     val edgeVertical: Boolean = true,
     val sharpCover: Boolean = true,
+    val far: Boolean = true,
     /** How far the blur reaches into the cover, as a share of the cover's height (the setting; 0 = off). */
     val insideShare: Float = BlurInside,
 ) {
-    /** How far into the cover each strip reaches (the blur's zone inside it). */
-    val insidePx: Int get() = ceil(insideShare * coverPx).toInt()
+    // The strips are built on the live blur's grid (one row or column per LiveBlurDownscale screen px) with the cover's edge on a
+    // row boundary, and drawn scaled up by exactly that.
+    /** How many grid rows each strip reaches into the cover (the blur's zone inside it; at least the one the layer always shows). */
+    val insideRows: Int get() = ceil(insideShare * coverPx / Q).toInt().coerceIn(1, max(1, coverPx / (2 * Q)))
+    val aboveRows: Int get() = ceil(aboveCoverPx / Q.toFloat()).toInt()
+    val belowRows: Int get() = ceil(belowCoverPx / Q.toFloat()).toInt()
+    /** Screen px the strips reach into the cover. */
+    val insidePx: Int get() = insideRows * Q
+
+    private companion object { val Q = LiveBlurDownscale.toInt() }
 }
 
 /**
- * Two bitmaps drawn at full width: [top] spans screen y [0, coverTop + insidePx] and [bottom] spans
- * [coverBottom - insidePx, screen height]. Either is null when there is no room on that side.
+ * Two bitmaps drawn at full width: [top] spans screen y [coverTop - aboveRows * 4, coverTop + insidePx] and [bottom] spans
+ * [coverBottom - insidePx, coverBottom + belowRows * 4]. Either is null when there is no room on that side.
  */
 class CoverStrips(val top: Bitmap?, val bottom: Bitmap?)
 
 /**
- * The blur around the full-screen cover, computed once per cover instead of every frame: the live blur's recipe (the Blur*
- * constants and [blurSigmaAt] in CoverExtension.kt) on the CPU, at low resolution, so it works on every API level and costs
- * nothing per frame afterwards. Inside the cover the same fixed levels as the live blur are blended by distance; outside, every
- * stretched row is the same, so each output row is just the (vertically mixed) edge rows blurred sideways by its own sigma.
+ * The blur around the full-screen cover, computed once per cover instead of every frame: the live blur's recipe on the CPU, so it
+ * works on every API level and costs nothing per frame afterwards. It follows [EdgeBlur] step by step (see [StripRenderer]): the
+ * same grid, the same fixed levels with the same masks (the helpers in CoverExtension.kt), true gaussians, the far layer faded in
+ * with its curve, and the same alpha over the sharp cover.
  */
 @Singleton
 class CoverStripCache @Inject constructor(
@@ -56,7 +67,7 @@ class CoverStripCache @Inject constructor(
     private val cache = LruCache<String, CoverStrips>(8)
 
     private fun keyOf(spec: CoverStripSpec) = with(spec) {
-        "${ArtworkKey(songId, albumId).cacheKey}|$widthPx|$coverPx|$aboveCoverPx|$belowCoverPx|$inside|$outside|$edgeVertical|$sharpCover|$insideShare"
+        "${ArtworkKey(songId, albumId).cacheKey}|$widthPx|$coverPx|$aboveCoverPx|$belowCoverPx|$inside|$outside|$edgeVertical|$sharpCover|$far|$insideShare"
     }
 
     fun peek(spec: CoverStripSpec): CoverStrips? = cache.get(keyOf(spec))
@@ -65,7 +76,8 @@ class CoverStripCache @Inject constructor(
         val key = keyOf(spec)
         cache.get(key)?.let { return it }
         return withContext(Dispatchers.Default) {
-            val decoded = ArtworkDecoder.decode(context, spec.songId, spec.albumId, min(spec.widthPx, MAX_WIDTH))
+            // The same size the live blur decodes its cover at.
+            val decoded = ArtworkDecoder.decode(context, spec.songId, spec.albumId, spec.coverPx.coerceIn(256, 2048))
                 ?: return@withContext null
             val strips = build(decoded, spec)
             cache.put(key, strips)
@@ -80,112 +92,11 @@ class CoverStripCache @Inject constructor(
         }
 
         private fun build(bitmap: Bitmap, spec: CoverStripSpec): CoverStrips {
-            val w = min(spec.widthPx, MAX_WIDTH).coerceAtLeast(8)
-            val scale = w.toFloat() / spec.widthPx
-            // The cover is as wide as the strips; normally square, but a wider-than-tall picture keeps its shape.
-            val h = (w * bitmap.height / bitmap.width.toFloat()).roundToInt().coerceAtLeast(1)
-            val square = Bitmap.createScaledBitmap(bitmap, w, h, true)
-            val cover = IntArray(w * h).also { square.getPixels(it, 0, w, 0, 0, w, h) }
-            return CoverStrips(
-                top = buildStrip(cover, w, h, true, spec.aboveCoverPx, spec, scale),
-                bottom = buildStrip(cover, w, h, false, spec.belowCoverPx, spec, scale),
-            )
+            val px = IntArray(bitmap.width * bitmap.height).also { bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height) }
+            fun strip(flip: Boolean, rows: Int) = if (rows < 1) null else
+                StripRenderer.render(px, bitmap.width, bitmap.height, spec, flip, rows)?.let { Bitmap.createBitmap(it.pixels, it.width, it.height, Bitmap.Config.ARGB_8888) }
+            return CoverStrips(top = strip(true, spec.aboveRows), bottom = strip(false, spec.belowRows))
         }
-
-        /**
-         * [flip] = false: the strip hangs below the cover's bottom edge. true: above its top edge (built as if below, then flipped).
-         * Distances and sigmas are in screen px until multiplied by [scale] (the working resolution over the screen's).
-         */
-        private fun buildStrip(
-            cover: IntArray,
-            w: Int,
-            h: Int,
-            flip: Boolean,
-            spacePx: Int,
-            spec: CoverStripSpec,
-            scale: Float,
-        ): Bitmap? {
-            if (spacePx < 1) return null
-            val size = spec.coverPx.toFloat()
-            val insideSigma = BlurInsideSigma * size
-            val insideActive = spec.inside && spec.insideShare > 0f
-            val insideRows = (spec.insidePx * scale).roundToInt().coerceIn(1, h / 2)
-            val padRows = ceil(3f * insideSigma * scale).toInt().coerceIn(0, h - insideRows)
-            val belowRows = (spacePx * scale).roundToInt().coerceAtLeast(1)
-            val coverRows = insideRows + padRows
-            val rows = coverRows + belowRows
-
-            // Scene, oriented as if the strip hangs below the cover: the cover's edge rows, then its last row repeated.
-            val scene = IntArray(w * rows)
-            for (r in 0 until coverRows) {
-                val srcRow = if (flip) coverRows - 1 - r else h - coverRows + r
-                System.arraycopy(cover, srcRow * w, scene, r * w, w)
-            }
-            val edgeRow = (coverRows - 1) * w
-            for (r in coverRows until rows) System.arraycopy(scene, edgeRow, scene, r * w, w)
-            val tmp = IntArray(maxOf(w, rows))
-            fun blurred(sigmaX: Float, sigmaY: Float): IntArray = scene.copyOf().also { a ->
-                if (sigmaX > 0f) for (r in 0 until rows) Gaussian.line(a, r * w, 1, w, sigmaX * scale, tmp)
-                if (sigmaY > 0f) for (c in 0 until w) Gaussian.line(a, c, w, rows, sigmaY * scale, tmp)
-            }
-
-            // Inside the cover: the live blur's levels (in screen px), blended by the sigma wanted at each row.
-            val levelSigmas = floatArrayOf(0f, insideSigma / 3f, insideSigma * 2f / 3f, insideSigma)
-            val levels = if (insideActive) levelSigmas.map { if (it == 0f) scene else blurred(it, it) } else emptyList()
-            // Outside: the scene mixed vertically as much as the inside blur is at the edge, then each row blurred sideways.
-            val mixed = if (spec.edgeVertical) blurred(0f, insideSigma) else scene
-
-            val outRows = insideRows + belowRows
-            val out = IntArray(w * outRows)
-            val line = IntArray(w)
-            for (j in 0 until outRows) {
-                val dstBase = (if (flip) outRows - 1 - j else j) * w
-                val srcRow = padRows + j
-                val alpha: Int
-                if (j < insideRows) {
-                    val d = -(insideRows - j - 0.5f) / scale
-                    val want = blurSigmaAt(d, size, spec.insideShare)
-                    alpha = when {
-                        !insideActive -> 0
-                        !spec.sharpCover -> 255
-                        else -> ((want / BlurShownFrom).coerceIn(0f, 1f) * 255f).roundToInt()
-                    }
-                    if (levels.isEmpty()) {
-                        System.arraycopy(scene, srcRow * w, line, 0, w)
-                    } else {
-                        var k = 0
-                        while (k < levelSigmas.size - 2 && want > levelSigmas[k + 1]) k++
-                        val f = ((want - levelSigmas[k]) / (levelSigmas[k + 1] - levelSigmas[k])).coerceIn(0f, 1f)
-                        mix(levels[k], levels[k + 1], srcRow * w, f, line)
-                    }
-                } else {
-                    alpha = 255
-                    System.arraycopy(mixed, srcRow * w, line, 0, w)
-                    if (spec.outside) {
-                        val d = (j - insideRows + 0.5f) / scale
-                        Gaussian.line(line, 0, 1, w, blurSigmaAt(d, size, spec.insideShare) * scale, tmp)
-                    }
-                }
-                for (x in 0 until w) out[dstBase + x] = (alpha shl 24) or (line[x] and 0xFFFFFF)
-            }
-            return Bitmap.createBitmap(out, w, outRows, Bitmap.Config.ARGB_8888)
-        }
-
-        /** Row at [base] of [a] and [b], mixed by [f] (0 = a), into [out]. */
-        private fun mix(a: IntArray, b: IntArray, base: Int, f: Float, out: IntArray) {
-            for (x in out.indices) {
-                val p = a[base + x]
-                val q = b[base + x]
-                fun ch(shift: Int): Int {
-                    val c0 = (p shr shift) and 0xFF
-                    return (c0 + (((q shr shift) and 0xFF) - c0) * f).roundToInt().coerceIn(0, 255)
-                }
-                out[x] = (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
-            }
-        }
-
-        /** Working width; the result is drawn upscaled, which is fine for something this blurred. */
-        private const val MAX_WIDTH = 360
     }
 }
 

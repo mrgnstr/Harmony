@@ -78,12 +78,20 @@ internal const val BlurInsideCurve = 1.5f
  * H), capped at BlurMaxSigma (Apple's cap, ~0.2 H out). Re-fitted 2026-12-12 with robust fits over 11 covers; the first fit
  * (1.5% + 0.3 px per px, up to 7%) was 1.3-1.4x too strong in the middle (covers Apple blurs in linear light fit badly in sRGB and
  * pulled it up). These are true sigmas: Android's blur takes a radius ([radiusOf]). Past these a stronger far gaussian fades in
- * (the temporary tuning in [DebugOptions]); it is the same sideways blur, the stretched field is vertically uniform.
+ * (see [BlurFarSigma] and [farMaskAt]); it is the same sideways blur, the stretched field is vertically uniform.
  */
 internal const val BlurEdgeSigma = 0.014f
 internal const val BlurGrowth = 0.49f
 internal const val BlurGrowthCurve = 1.4f
 internal const val BlurMaxSigma = 0.065f
+/**
+ * The far gaussian (picked on the 11T, 2026-12-14; all shares of H): it starts fading in [BlurFarStart] out from the cover's edge,
+ * takes [BlurFarRamp] to reach sigma [BlurFarSigma], and [BlurFarCurve] pulls its start closer to the cover towards the sides.
+ */
+internal const val BlurFarStart = 0f
+internal const val BlurFarSigma = 0.30f
+internal const val BlurFarRamp = 0.40f
+internal const val BlurFarCurve = 0.05f
 /**
  * The least blur the 1/[LiveBlurDownscale] layer may show (low-res px): less, and its pixels show as 4 px blocks once it is scaled
  * up. The base level inside the cover has it, and the layer only replaces the sharp cover once the wanted blur passes it.
@@ -100,8 +108,9 @@ internal const val StretchRows = 3f
 internal const val LiveBlurDownscale = 4f
 
 /**
- * The sigma wanted at [d] px from the cover's edge (negative: inside the cover) around a cover [size] px high. [inside] is the
- * zone's share of H (0 = none, the layer off).
+ * The sigma wanted at [d] px from the cover's edge (negative: inside the cover) around a cover [size] px high (any unit, the same
+ * for all three). [inside] is the zone's share of H (0 = none, the layer off). This is the near blur only: the far gaussian is not
+ * a wanted sigma but its own layer faded in by [farMaskAt].
  */
 internal fun blurSigmaAt(d: Float, size: Float, inside: Float): Float {
     if (d <= 0f) {
@@ -111,11 +120,28 @@ internal fun blurSigmaAt(d: Float, size: Float, inside: Float): Float {
             BlurInsideSigma * size * t.pow(BlurInsideCurve)
         }
     }
-    val near = minOf(BlurEdgeSigma * size + BlurGrowth * size * (d / size).pow(BlurGrowthCurve), BlurMaxSigma * size)
-    if (!DebugOptions.farBlurOn) return near
-    val t = ((d / size - DebugOptions.farBlurStart) / DebugOptions.farBlurRamp.coerceAtLeast(0.001f)).coerceIn(0f, 1f)
-    return near + (DebugOptions.farBlurSigma * size - near) * (t * t * (3f - 2f * t))
+    return minOf(BlurEdgeSigma * size + BlurGrowth * size * (d / size).pow(BlurGrowthCurve), BlurMaxSigma * size)
 }
+
+/** How much of the far gaussian shows [d] outside the edge, [xf] (0 at the middle, 1 at a side) across: the Kotlin twin of [LevelAgsl]. */
+internal fun farMaskAt(d: Float, size: Float, xf: Float): Float {
+    val start = BlurFarStart - BlurFarCurve * xf * xf
+    val t = ((d / size - start) / BlurFarRamp.coerceAtLeast(0.001f)).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
+/** The fixed sigmas (layer px) of the levels inside the cover, [insideSigma] being its widest; one level when the zone is off. */
+internal fun insideLevels(insideSigma: Float, active: Boolean): List<Float> =
+    if (active) listOf(LowResFloor, maxOf(insideSigma / 3f, LowResFloor + 0.3f), maxOf(insideSigma * 2f / 3f, LowResFloor + 0.6f), maxOf(insideSigma, LowResFloor + 0.9f))
+    else listOf(LowResFloor)
+
+/** The fixed sigmas (layer px) of the sideways levels outside it, for a cover [sizeLayer] high. */
+internal fun outsideLevels(sizeLayer: Float, on: Boolean): List<Float> =
+    if (on) listOf(BlurEdgeSigma, 0.025f, 0.04f, BlurMaxSigma).map { it * sizeLayer } else listOf(0f)
+
+/** How much of level [k] (sigma [hi], the one below [lo]) shows where the wanted sigma is [want]: the Kotlin twin of [LevelAgsl]. */
+internal fun levelAlphaAt(k: Int, lo: Float, hi: Float, want: Float): Float =
+    if (k == 0) 1f else ((want - lo) / (hi - lo).coerceAtLeast(0.001f)).coerceIn(0f, 1f)
 
 /**
  * The radius to give Android's blur for a wanted gaussian [sigma]: it turns a radius into sigma = 0.57735 * radius + 0.5 (hwui's
@@ -293,12 +319,13 @@ fun rememberCoverStripSpecFactory(blurInside: Float): (Long, Long, Int, Int, Int
     val outside = DebugOptions.blurOutside.on
     val edgeVertical = DebugOptions.blurEdgeVertical.on
     val sharpCover = DebugOptions.blurSharpCover.on
-    return remember(inside, outside, edgeVertical, sharpCover, blurInside) {
+    val far = DebugOptions.blurFar.on
+    return remember(inside, outside, edgeVertical, sharpCover, far, blurInside) {
         { songId, albumId, width, height, top, bottom ->
             CoverStripSpec(
                 songId, albumId, width, coverPx = bottom - top,
                 aboveCoverPx = top.coerceAtLeast(0), belowCoverPx = (height - bottom).coerceAtLeast(0),
-                inside = inside, outside = outside, edgeVertical = edgeVertical, sharpCover = sharpCover,
+                inside = inside, outside = outside, edgeVertical = edgeVertical, sharpCover = sharpCover, far = far,
                 insideShare = blurInside,
             )
         }
@@ -327,6 +354,7 @@ private fun PrecomputedExtension(
     val specOf = rememberCoverStripSpecFactory(blurInside)
     val spec = remember(specOf, songId, albumId, width, height, top, bottom) { specOf(songId, albumId, width, height, top, bottom) }
     val insidePx = spec.insidePx
+    val abovePx = spec.aboveRows * LiveBlurDownscale.toInt()
     // Starts with the bitmaps if they were built in advance, so there is nothing to fade in.
     var strips by remember { mutableStateOf(ready(spec)) }
     LaunchedEffect(spec) {
@@ -341,7 +369,8 @@ private fun PrecomputedExtension(
                 val image = remember(bmp) { bmp.asImageBitmap() }
                 Image(
                     bitmap = image, contentDescription = null, contentScale = ContentScale.FillBounds, filterQuality = FilterQuality.Medium,
-                    modifier = Modifier.size(with(density) { width.toDp() }, with(density) { (top + insidePx).toDp() }),
+                    modifier = Modifier.offset { IntOffset(0, top - abovePx) }
+                        .size(with(density) { width.toDp() }, with(density) { (abovePx + insidePx).toDp() }),
                 )
             }
             st.bottom?.let { bmp ->
@@ -350,7 +379,7 @@ private fun PrecomputedExtension(
                 Image(
                     bitmap = image, contentDescription = null, contentScale = ContentScale.FillBounds, filterQuality = FilterQuality.Medium,
                     modifier = Modifier.offset { IntOffset(0, y) }
-                        .size(with(density) { width.toDp() }, with(density) { (height - y).toDp() }),
+                        .size(with(density) { width.toDp() }, with(density) { (insidePx + spec.belowRows * LiveBlurDownscale.toInt()).toDp() }),
                 )
             }
         }
@@ -394,22 +423,14 @@ private fun EdgeBlur(
     val sharpCover = DebugOptions.blurSharpCover.on
     // The setting reaches into the cover unless it is 0, and the debug switch can force the layer off.
     val insideActive = inside && blurInside > 0f
-    // The far gaussian's tuning (the temporary sliders in the cover overlay; see [DebugOptions]).
-    val farOn = outside && DebugOptions.farBlurOn
-    val farStart = DebugOptions.farBlurStart
-    val farSigma = DebugOptions.farBlurSigma
-    val farRamp = DebugOptions.farBlurRamp
-    val farCurve = DebugOptions.farBlurCurve
-    val levels = remember(sizeLayer, edgeY, below, insideActive, outside, edgeVertical, blurInside, farOn, farStart, farSigma, farRamp, farCurve) {
+    val farOn = outside && DebugOptions.blurFar.on
+    val levels = remember(sizeLayer, edgeY, below, insideActive, outside, edgeVertical, blurInside, farOn) {
         // Sigmas in layer px. The first level of each set is its base (opaque wherever its region is).
         val insideSigma = BlurInsideSigma * sizeLayer
         // Without the blur into the cover its base level stays (a little blurred), so the layer has no transparent gap at the edge.
-        val insideSet = if (insideActive) {
-            listOf(LowResFloor, maxOf(insideSigma / 3f, LowResFloor + 0.3f), maxOf(insideSigma * 2f / 3f, LowResFloor + 0.6f), maxOf(insideSigma, LowResFloor + 0.9f))
-        } else {
-            listOf(LowResFloor)
-        }
-        val outsideSet = if (outside) listOf(BlurEdgeSigma, 0.025f, 0.04f, BlurMaxSigma).map { it * sizeLayer } else listOf(0f)
+        // CoverStripCache builds the same levels (these helpers are shared) so the two paths stay one look.
+        val insideSet = insideLevels(insideSigma, insideActive)
+        val outsideSet = outsideLevels(sizeLayer, outside)
         val vertical = if (edgeVertical) insideSigma else 0f
         fun level(region: Int, set: List<Float>, k: Int, far: Boolean = false): Pair<androidx.compose.ui.graphics.RenderEffect, Brush> {
             val sigma = set[k].coerceAtLeast(0.01f)
@@ -421,16 +442,16 @@ private fun EdgeBlur(
                 setFloatUniform("lo", if (k == 0) -1f else set[k - 1])
                 setFloatUniform("hi", set[k])
                 setFloatUniform("far", if (far) 1f else 0f)
-                setFloatUniform("farFrom", farStart)
-                setFloatUniform("farRamp", farRamp)
-                setFloatUniform("farCurve", farCurve)
+                setFloatUniform("farFrom", BlurFarStart)
+                setFloatUniform("farRamp", BlurFarRamp)
+                setFloatUniform("farCurve", BlurFarCurve)
                 setFloatUniform("halfW", layerW / 2f)
             }
             return effect to ShaderBrush(mask)
         }
         val near = insideSet.indices.map { level(0, insideSet, it) } + outsideSet.indices.map { level(1, outsideSet, it) }
         // The far gaussian fades in by distance (share of H), not by the wanted sigma, so its start and ramp are independent.
-        val far = if (farOn && farSigma > 0f) listOf(level(1, listOf(farSigma * sizeLayer), 0, far = true)) else emptyList()
+        val far = if (farOn) listOf(level(1, listOf(BlurFarSigma * sizeLayer), 0, far = true)) else emptyList()
         near + far
     }
     val shown = remember(sizeLayer, edgeY, below, insideActive, sharpCover, blurInside) {
