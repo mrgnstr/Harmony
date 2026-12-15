@@ -88,11 +88,15 @@ private fun FlowLayer(art: Bitmap, size: IntSize, params: FlowParams, fps: Int, 
         FlowRenderer(FlowMeshData.get(context), art, RenderWidth, h, size.width, size.height, highPrecision)
     }
     var tick by remember(renderer) { mutableIntStateOf(0) }
+    // Until its first frame is drawn the renderer's picture is empty, and drawn (the shader paints it opaque) it is a black screen: nothing is
+    // drawn until then, so what is under shows.
+    var ready by remember(renderer) { mutableStateOf(false) }
     LaunchedEffect(renderer, fps) {
         if (fps <= 0) {
             // Idle: one frame, so there is something to show when it is needed, and no redraws of the window until then.
             val p = current
             withContext(Dispatchers.Default) { renderer.render(System.nanoTime() / 1e9, p) }
+            ready = true
             tick++
             return@LaunchedEffect
         }
@@ -106,6 +110,7 @@ private fun FlowLayer(art: Bitmap, size: IntSize, params: FlowParams, fps: Int, 
             val seconds = System.nanoTime() / 1e9
             val p = current
             withContext(Dispatchers.Default) { renderer.render(seconds, p) }
+            ready = true
             tick++
         }
     }
@@ -116,6 +121,7 @@ private fun FlowLayer(art: Bitmap, size: IntSize, params: FlowParams, fps: Int, 
         val shader = remember { RuntimeShader(UpscaleDitherAgsl) }
         Canvas(Modifier.fillMaxSize()) {
             tick // read: invalidates the draw when a frame is ready
+            if (!ready) return@Canvas
             val frame = renderer.front
             shader.setInputShader("frame", BitmapShader(frame, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
                 filterMode = BitmapShader.FILTER_MODE_LINEAR
@@ -131,6 +137,7 @@ private fun FlowLayer(art: Bitmap, size: IntSize, params: FlowParams, fps: Int, 
     val paint = remember { Paint(Paint.FILTER_BITMAP_FLAG) }
     Canvas(Modifier.fillMaxSize().then(if (fade != null) Modifier.graphicsLayer { alpha = fade() } else Modifier).dither()) {
         tick // read: invalidates the draw when a frame is ready
+        if (!ready) return@Canvas
         drawIntoCanvas { canvas ->
             canvas.nativeCanvas.drawBitmap(renderer.front, null, Rect(0, 0, this.size.width.toInt(), this.size.height.toInt()), paint)
         }

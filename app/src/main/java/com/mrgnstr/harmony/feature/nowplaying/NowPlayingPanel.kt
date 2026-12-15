@@ -6,6 +6,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -59,11 +68,11 @@ import kotlinx.coroutines.delay
 enum class NowPlayingPanel { None, Lyrics, Queue }
 
 /** Side of the small header cover. */
-internal val PanelCoverSize = 76.dp
+internal val PanelCoverSize = 96.dp
 internal val PanelSide = 24.dp
 /** Gap between the status bar and the header. */
-internal val PanelHeaderTop = 28.dp
-internal val PanelHeaderGap = 12.dp
+internal val PanelHeaderTop = PanelSide
+internal val PanelHeaderGap = PanelSide / 2
 
 /** How long the controls stay after the last touch while a song plays in a panel. */
 private const val ControlsHideDelayMs = 5_000L
@@ -87,12 +96,32 @@ class PanelState internal constructor(initial: NowPlayingPanel) {
     /** Top of the seek bar (screen px): the lyrics fade out above it. */
     var controlsTop by mutableFloatStateOf(0f)
 
+    /**
+     * The controls' box, to take positions against. The controls, the lyrics and the title are on layers that ride the sheet (they move and
+     * scale with it), so a position taken in screen terms already has the ride in it, and drawn on another such layer it would be moved by
+     * it a second time (everything built from one would run ahead of the rest as the sheet closes). Against the controls' box, plus its
+     * place on its layer, it is where the thing is on the layer, which is where the others draw it.
+     */
+    var controlsBox: androidx.compose.ui.layout.LayoutCoordinates? = null
+
+    /** [c]'s rectangle on the sheet's layers (null while the controls are not placed). */
+    fun layerRect(c: androidx.compose.ui.layout.LayoutCoordinates): androidx.compose.ui.geometry.Rect? {
+        val b = controlsBox ?: return null
+        if (!b.isAttached || !c.isAttached) return null
+        val topLeft = b.positionInParent() + b.localPositionOf(c, androidx.compose.ui.geometry.Offset.Zero)
+        return androidx.compose.ui.geometry.Rect(topLeft, androidx.compose.ui.geometry.Size(c.size.width.toFloat(), c.size.height.toFloat()))
+    }
+
     /** The panel's content is the source of the blur behind the codec pill and the translation button. */
     val frost = ChromeBlurState(HazeState())
 
     /** Where the pill and the button are on the screen: the sharp lyrics are cut out under them (the blurred ones show there). */
     var pillRect by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
     var buttonRect by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
+    /** The heart's place in a panel (opposite the translation button, in the pill's row): cut out of the sharp lyrics like the others. */
+    var heartRect by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
+    /** The vertical centre of the pill's row, from the top of the controls (px): where the heart goes. NaN until the controls are placed. */
+    var pillRowCentreY by mutableFloatStateOf(Float.NaN)
 
     /** Counts every touch, to restart the hide timer. */
     var touchTick by mutableIntStateOf(0)
@@ -194,21 +223,24 @@ internal fun PlayingTitle(
     miniTitleSize: androidx.compose.ui.unit.TextUnit,
     miniArtistSize: androidx.compose.ui.unit.TextUnit,
     artists: List<String>,
+    /** The heart lives in the pill's row (see [PlayingFavourite]), so this row keeps no room for it. */
+    heartInPillRow: Boolean,
     onOpenAlbum: () -> Unit,
     onOpenArtist: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalCoverColors.current
-    // It lags behind the panel: it travels further than the cover's bottom edge, which it must not run into on the way up.
-    val q = panel.q().let { it * it }
     val big = MaterialTheme.typography.headlineSmallEmphasized
-    // In a panel the text also shrinks to the mini player's sizes as the sheet closes (a size, so it recomposes with the sheet).
-    val sp = sheetProgress()
-    val panelTitle = lerp(miniTitleSize, 20.sp, sp)
-    val panelArtist = lerp(miniArtistSize, 16.sp, sp)
-    val title = big.copy(fontWeight = FontWeight.Bold, fontSize = lerp(big.fontSize, panelTitle, q), lineHeight = lerp(big.lineHeight, panelTitle * 1.3f, q))
     val sub = MaterialTheme.typography.titleMedium
-    val artist = sub.copy(fontSize = lerp(sub.fontSize, panelArtist, q), lineHeight = lerp(sub.lineHeight, panelArtist * 1.375f, q))
+    // The text is as big in a panel as in the player, so it only changes size on its way into the mini player (as the sheet closes with
+    // a panel open). Keyed to that alone: a style that changed with the panel's own animation was laid out again on every frame of it,
+    // and its last frames (as the spring ended) drew the letters a hair closer together before they went back.
+    val away = (1f - sheetProgress()) * panel.q()
+    val title = big.copy(
+        fontWeight = FontWeight.Bold,
+        fontSize = lerp(big.fontSize, miniTitleSize, away), lineHeight = lerp(big.lineHeight, miniTitleSize * 1.3f, away),
+    )
+    val artist = sub.copy(fontSize = lerp(sub.fontSize, miniArtistSize, away), lineHeight = lerp(sub.lineHeight, miniArtistSize * 1.375f, away))
     Row(
         modifier
             .fillMaxWidth()
@@ -216,14 +248,14 @@ internal fun PlayingTitle(
             .graphicsLayer {
                 val q = panel.q()
                 val away = (1f - sheetProgress()) * q
-                translationY = headerShift * q * q - away * miniShift.y
+                translationY = headerShift * titleLag(q) - away * miniShift.y
                 translationX = -away * miniShift.x
             }
             .padding(horizontal = PanelSide),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // Room for the small cover grows as the panel opens.
-        Spacer(Modifier.layout { _, _ -> layout(((PanelCoverSize + PanelHeaderGap).roundToPx() * panel.q().let { it * it }).roundToInt(), 0) {} })
+        Spacer(Modifier.layout { _, _ -> layout(((PanelCoverSize + PanelHeaderGap).roundToPx() * titleLag(panel.q())).roundToInt(), 0) {} })
         Column(
             Modifier.weight(1f).layout { measurable, constraints ->
                 val away = (1f - sheetProgress()) * panel.q()
@@ -248,8 +280,69 @@ internal fun PlayingTitle(
                 }
             }
         }
-        // The heart has no place in the mini player: it fades as the title goes there.
-        Box(Modifier.graphicsLayer { alpha = (1f - (1f - sheetProgress()) * panel.q() * 2f).coerceIn(0f, 1f) }) {
+        // The heart is drawn by [PlayingFavourite] (in the pill's row, or, without the pill, it leaves this row for it in a panel, where
+        // this row could not be touched); its room here is what it has not left, so the title gets the width.
+        Spacer(Modifier.layout { _, _ -> layout((HeartFrame.roundToPx() * (if (heartInPillRow) 0f else 1f - panel.q())).roundToInt(), 0) {} })
+    }
+}
+
+/**
+ * How far the title has travelled between the player and a panel's header, for a panel that is [q] open. It lags behind the panel
+ * (the title must stay clear of the cover's bottom edge, which it runs ahead of on the way down and behind on the way up), but only
+ * a little: the squared curve it was had the text most of the way there in the first tenth of a second and settling long before the cover.
+ */
+private fun titleLag(q: Float): Float = q * kotlin.math.sqrt(q)
+
+/** The heart's touch frame (the title row keeps this much room for it). */
+private val HeartFrame = 48.dp
+
+/**
+ * The favourite button: in the pill's row, opposite the translation button, in the player and in a panel alike, and it fades away
+ * with the controls there. It fades in the mini player, which has no heart. With no pill ([inPillRow] false) that row has no room
+ * for it: it ends the title row ([restCentreY] is that row's centre) and moves to the pill's row as a panel opens.
+ */
+@Composable
+internal fun PlayingFavourite(
+    favourite: Boolean,
+    onFavourite: () -> Unit,
+    panel: PanelState,
+    sheetProgress: () -> Float,
+    screenW: Float,
+    restCentreY: Float,
+    inPillRow: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val frame = with(androidx.compose.ui.platform.LocalDensity.current) { HeartFrame.toPx() }
+    val side = with(androidx.compose.ui.platform.LocalDensity.current) { PanelSide.toPx() }
+    val titleHalf = with(androidx.compose.ui.platform.LocalDensity.current) { TitleRowHeight.toPx() / 2f }
+    DisposableEffect(panel) { onDispose { panel.heartRect = null } }
+    Box(
+        // The offset comes first, then the caller's alpha layer: a layer drawn before it would have its bounds where the heart is not (at
+        // the top left), and, as soon as its alpha is below 1 (it is offscreen then), cut the heart off: it went out during the transitions.
+        Modifier
+            .offset {
+                val q = if (inPillRow) 1f else panel.q()
+                val target = panel.pillRowCentreY.takeUnless { it.isNaN() }?.let { restCentreY - titleHalf + it } ?: restCentreY
+                IntOffset((screenW - side - frame).roundToInt(), (androidx.compose.ui.util.lerp(restCentreY, target, q) - frame / 2f).roundToInt())
+            }
+            .then(modifier)
+            .size(HeartFrame)
+            .graphicsLayer {
+                val q = panel.q()
+                // None in the mini player; in a panel it goes with the controls (the pill and the translation button do).
+                alpha = (1f - (1f - sheetProgress()) * q * 2f).coerceIn(0f, 1f) * (1f - panel.controlsHidden.value * (if (inPillRow) 1f else q))
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        // As the translation button: a blur of the lyrics under it, which the sharp ones are cut out for.
+        Box(
+            Modifier.size(40.dp).onGloballyPositioned { c ->
+                // On the layer (see [PanelState.controlsBox]): this box is in the heart's, which is placed on the title's layer.
+                val outer = c.parentLayoutCoordinates
+                panel.heartRect = if (outer != null) androidx.compose.ui.geometry.Rect(outer.positionInParent() + c.positionInParent(), androidx.compose.ui.geometry.Size(c.size.width.toFloat(), c.size.height.toFloat())) else null
+            },
+        ) {
+            FrostLayer(panel, Modifier.matchParentSize().clip(CircleShape))
             FavouriteToggle(favourite, onFavourite)
         }
     }

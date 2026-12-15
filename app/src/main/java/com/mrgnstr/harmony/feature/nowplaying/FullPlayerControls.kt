@@ -82,6 +82,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.background
@@ -109,6 +110,10 @@ import com.mrgnstr.harmony.core.playback.RepeatMode
 internal val FullControlsHeight = 360.dp
 /** The row of the codec pill above the seek bar (the pill and the gap under it): the controls are this much shorter without the pill. */
 private val AudioInfoRowHeight = 30.dp
+/** How far the codec pill is moved (up, negative) from its row's place, so its gap to the title row equals its gap to the seek bar. */
+private val PillCentringShift = (-11).dp
+/** How far above the pill's row the controls' fading layer reaches, for the pill's shift (and a little more). */
+private val PillRoom = 16.dp
 
 /** The controls' height; with the audio info off the row is gone, and the title, cover and everything above move down to fill it. */
 internal fun fullControlsHeight(showAudioInfo: Boolean) = if (showAudioInfo) FullControlsHeight else FullControlsHeight - AudioInfoRowHeight
@@ -127,7 +132,9 @@ internal fun FullPlayerControls(
     panel: PanelState,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier.fillMaxWidth().padding(horizontal = 24.dp), verticalArrangement = Arrangement.SpaceBetween) {
+    // The controls' own box: the pill row's place is taken against it (see [PanelState.pillRowCentreY]).
+    var box by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
+    Column(modifier.onGloballyPositioned { box = it; panel.controlsBox = it }.fillMaxWidth().padding(horizontal = 24.dp), verticalArrangement = Arrangement.SpaceBetween) {
         val c = LocalCoverColors.current
         var showQueue by remember { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
@@ -146,17 +153,38 @@ internal fun FullPlayerControls(
         // The title block is drawn by the sheet ([PlayingTitle]), which slides it into the panels' header; this keeps its room.
         Spacer(Modifier.height(TitleRowHeight))
 
-        Column(hide) {
+        // The pill sits above its row's top (see [PillCentringShift]), and a layer with an alpha below 1 cuts what lies outside its bounds:
+        // the top of the pill was cut off as the controls went. So the layer reaches up [PillRoom] past the row: the room is added inside it
+        // and taken off again outside, which leaves everything where it was.
+        val room = with(androidx.compose.ui.platform.LocalDensity.current) { PillRoom.roundToPx() }
+        Column(
+            Modifier
+                .layout { m, c -> val placed = m.measure(c); layout(placed.width, placed.height - room) { placed.place(0, -room) } }
+                .then(hide)
+                .padding(top = PillRoom),
+        ) {
             val format by vm.format.collectAsStateWithLifecycle()
             val showAudioInfo by vm.showAudioInfo.collectAsStateWithLifecycle()
             val hasLyricsOptions = lyrics?.hasTranslations == true || lyrics?.hasPronunciations == true
             // Without the pill the row has no height, except as far as a lyrics panel needs it for its translation button.
             val rowModifier = if (showAudioInfo) Modifier.padding(bottom = 4.dp) else Modifier.layout { m, c ->
                 val p = m.measure(c)
-                val h = if (hasLyricsOptions) (p.height * panel.q()).roundToInt() else 0
+                // In a panel the row holds the heart (and the translation button), so it keeps their height.
+                val h = (maxOf(p.height, 40.dp.roundToPx()) * panel.q()).roundToInt()
                 layout(p.width, h) { p.place(0, 0) }
             }
-            Box(Modifier.fillMaxWidth().then(rowModifier), contentAlignment = Alignment.Center) {
+            // The row's 4 dp gap puts the pill close under the seek bar's handle but ~30 dp from the title, so it is moved up to sit
+            // evenly between the two (an offset: the layout, and with it the controls' spread, stays as it was).
+            Box(
+                Modifier.fillMaxWidth().offset(y = if (showAudioInfo) PillCentringShift else 0.dp).then(rowModifier)
+                    .onGloballyPositioned { row ->
+                        // Against the controls' box, not the screen: the heart is drawn in another layer that rides the sheet like this one, so a
+                        // screen position (which already has the ride in it) would be moved by it a second time.
+                        val b = box
+                        if (b != null && b.isAttached && row.isAttached) panel.pillRowCentreY = b.localPositionOf(row, androidx.compose.ui.geometry.Offset(0f, row.size.height / 2f)).y
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
                 if (showAudioInfo) format?.let { FormatPill(it, panel) }
                 // Translations and pronunciations: only over lyrics that have them.
                 if (hasLyricsOptions) {
@@ -170,7 +198,7 @@ internal fun FullPlayerControls(
                 }
             }
             val tempo by vm.tempo.collectAsStateWithLifecycle()
-            Box(Modifier.onGloballyPositioned { panel.controlsTop = it.positionInRoot().y }) { SeekBar(progress, tempo, snap.isPlaying, vm::seekTo) }
+            Box(Modifier.onGloballyPositioned { panel.controlsTop = panel.layerRect(it)?.top ?: it.positionInRoot().y }) { SeekBar(progress, tempo, snap.isPlaying, vm::seekTo) }
         }
 
         // Transport
@@ -312,7 +340,7 @@ private fun LyricsOptions(hasTranslations: Boolean, hasPronunciations: Boolean, 
     Box(modifier) {
         DisposableEffect(panel) { onDispose { panel.buttonRect = null } }
         // Only the frost is clipped to a circle: clipping the button too would cut off its corner morph.
-        Box(Modifier.size(40.dp).onGloballyPositioned { panel.buttonRect = it.boundsInRoot() }) {
+        Box(Modifier.size(40.dp).onGloballyPositioned { panel.buttonRect = panel.layerRect(it) ?: it.boundsInRoot() }) {
             FrostLayer(panel, Modifier.matchParentSize().clip(CircleShape))
             // Lit while either translations or pronunciations are showing; the tap opens the menu that switches them.
             ModeToggle(panel.showTranslation && hasTranslations || panel.showPronunciation && hasPronunciations, { open = true }, Modifier.size(40.dp)) { blend, tint ->
@@ -543,7 +571,7 @@ private fun <T> Choice(options: List<T>, selected: T, onSelect: (T) -> Unit, ena
 private fun FormatPill(tag: FormatTag, panel: PanelState, modifier: Modifier = Modifier) {
     val c = LocalCoverColors.current
     DisposableEffect(panel) { onDispose { panel.pillRect = null } }
-    Box(modifier.clip(CircleShape).onGloballyPositioned { panel.pillRect = it.boundsInRoot() }) {
+    Box(modifier.clip(CircleShape).onGloballyPositioned { panel.pillRect = panel.layerRect(it) ?: it.boundsInRoot() }) {
         // Over the lyrics the pill sits on a blur of them.
         FrostLayer(panel, Modifier.matchParentSize())
         Row(
@@ -708,7 +736,9 @@ private fun waveSpeedDp(tempo: com.mrgnstr.harmony.core.tempo.Tempo?, positionMs
 @Composable
 internal fun MarqueeText(text: String, style: TextStyle, color: Color) {
     val measurer = rememberTextMeasurer()
-    val fade = 16.dp
+    // The left fade is no wider than the 12 dp gap every caller leaves between a cover and its text: a wider one ran over the cover's edge,
+    // and scrolled letters showed faintly on it.
+    val fade = 12.dp
     BoxWithConstraints(
         Modifier.fillMaxWidth().layout { measurable, constraints ->
             val gap = fade.roundToPx()
@@ -721,7 +751,7 @@ internal fun MarqueeText(text: String, style: TextStyle, color: Color) {
         Text(
             text, style = style, color = color, maxLines = 1,
             modifier = Modifier
-                .then(if (overflows) Modifier.fadeEdges(fade, fade + 8.dp) else Modifier)
+                .then(if (overflows) Modifier.fadeEdges(fade, 24.dp) else Modifier)
                 .basicMarquee()
                 .padding(start = fade),
         )

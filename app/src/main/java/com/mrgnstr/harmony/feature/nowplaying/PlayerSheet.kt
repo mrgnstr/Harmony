@@ -196,7 +196,7 @@ private const val CoverMotionFadeEnd = 0.4f
 private const val PrewarmAhead = 3
 
 /** The classic layout's cover: side margin, breathing room above and below it, corner radius. */
-private val ClassicArtMargin = 28.dp
+private val ClassicArtMargin = PanelSide // same side margin as the controls below
 private val ClassicArtGap = 16.dp
 
 /** Elevation of the classic cover's shadow. */
@@ -572,7 +572,10 @@ fun PlayerSheet(
             // Classic with the flow: the page's own surface (a menu's colour; nearly black in a dark theme) with the flow over it, as ONE group
             // that fades as the plain classic surface does. They must fade together: faded one after the other, the dark surface showed on its own
             // for a while. The flow only runs while the player is open (it renders on a background thread).
-            if (flowBackground && showFull) {
+            // Composed from the mini player on, not from the first moment of the opening: the cover is decoded and the first frame drawn
+            // (one frame, no redraws: [SongFlowBackground]'s idle) while it is still a mini player, so it is there when the player opens, not
+            // a second into it (it showed black until then). It is invisible until the opening starts (the fade below is 0 at rest).
+            if (flowBackground && (showFull || showMini)) {
                 Box(
                     Modifier.fillMaxSize().graphicsLayer {
                         alpha = fade(clamped() / 0.3f)
@@ -580,7 +583,7 @@ fun PlayerSheet(
                     },
                 ) {
                     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainer))
-                    SongFlowBackground(songId, snap.albumId, dark, lowTier, Modifier.fillMaxSize())
+                    SongFlowBackground(songId, snap.albumId, dark, lowTier, Modifier.fillMaxSize(), idle = !showFull)
                 }
             }
             // Under the whole scene (cover, blur, controls); taps reach it because the scene is cropped to the cover while collapsed.
@@ -632,7 +635,7 @@ fun PlayerSheet(
             // The animated background of a panel, under the scene: the scene's blur is cropped away over it (see [ridingPanelFlow]). It is opaque
             // from the first moment of the panel (hidden behind the scene until the crop reveals it, so nothing dark shows in between), and
             // already holding its first frame while only the cover shows (one frame, no redraws), so it is ready.
-            if (panelFlow && showFull) {
+            if (panelFlow && (showFull || showMini)) {
                 // Fading with the scene on the way to the mini player (sceneAlpha), so it goes into the pill with everything else.
                 Box(Modifier.fillMaxSize().graphicsLayer(riding).graphicsLayer { alpha = fade(panel.q() / 0.03f) * sceneAlpha() }) {
                     SongFlowBackground(songId, snap.albumId, dark, lowTier, Modifier.fillMaxSize(), idle = !panel.visible)
@@ -653,7 +656,12 @@ fun PlayerSheet(
                 translationX = lerp(coverLeft(p), lerp(miniArtX, headerX, p), q)
                 translationY = lerp(coverTop(p), lerp(miniArtY, headerY, p), q) + sag()
                 // The radius is set in the layer's own (unscaled) space, so divide the on-screen one by the scale.
-                val radius = lerp(lerp(MiniArtRadius.toPx(), if (classic) classicRadius.toPx() else 0f, p), lerp(MiniArtRadius.toPx(), PanelCoverRadius.toPx(), p), q) / s
+                // Classic: the on-screen radius follows the cover's size, from the mini player's radius (at the thumbnail's size) up to the
+                // setting (at full size): tied to the scale, but not proportional, so a small cover isn't left nearly square.
+                val radius = if (classic) {
+                    val t = ((s * fullArt - miniArt) / (fullArt - miniArt)).coerceIn(0f, 1f)
+                    lerp(MiniArtRadius.toPx(), classicRadius.toPx(), t) / s
+                } else lerp(lerp(MiniArtRadius.toPx(), 0f, p), lerp(MiniArtRadius.toPx(), PanelCoverRadius.toPx(), p), q) / s
                 shape = RectShape(RoundRect(0f, 0f, size.width, size.height, CornerRadius(radius)))
                 clip = true
                 if (classic) {
@@ -837,6 +845,7 @@ fun PlayerSheet(
                             miniTitleSize = MaterialTheme.typography.titleMediumEmphasized.fontSize,
                             miniArtistSize = MaterialTheme.typography.bodySmall.fontSize,
                             artists = artists,
+                            heartInPillRow = showAudioInfo,
                             onOpenAlbum = {
                                 if (snap.albumId != 0L) {
                                     openAlbum?.invoke(com.mrgnstr.harmony.core.model.Album(snap.albumId, snap.albumTitle, snap.artist, songId, 0, 0L, 0L))
@@ -849,6 +858,11 @@ fun PlayerSheet(
                             modifier = Modifier
                                 .offset { IntOffset(0, controlsTop.roundToInt()) }
                                 .graphicsLayer { alpha = lerp(fade((clamped() - 0.2f) / 0.8f), 1f, panel.open.value) },
+                        )
+                        PlayingFavourite(
+                            favourite, viewModel::toggleFavourite, panel, sheetProgress = clamped, screenW = screenW,
+                            restCentreY = controlsTop + with(density) { TitleRowHeight.toPx() / 2f }, inPillRow = showAudioInfo,
+                            modifier = Modifier.graphicsLayer { alpha = lerp(fade((clamped() - 0.2f) / 0.8f), 1f, panel.open.value) },
                         )
                     }
                 }

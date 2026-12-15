@@ -184,8 +184,8 @@ internal val LyricsTopOverlap = 36.dp
 private val TopFade = 72.dp
 private val BottomFade = 96.dp
 
-/** Where the sung line rests, as a share of the view's height (below the overlap). */
-private const val AnchorShare = 0.085f
+/** Where the sung line rests: this far below the header (the overlap is the part of the view that reaches up under it). */
+private val AnchorBelowHeader = 24.dp
 
 // How the lines follow the song: each one springs up to its place, the ones below a little after the one above ("pulled").
 // The slide is an eased glide (soft start, soft stop) of [FollowMs], started [FollowLeadMs] before the line (on the lyrics' clock,
@@ -451,7 +451,7 @@ internal fun LyricsView(
                 // The pill and the button have a blur of the lyrics on them: the sharp ones are cut out under them.
                 if (frosted) {
                     val keep = 1f - panel.controlsHidden.value
-                    for (r in listOfNotNull(panel.pillRect, panel.buttonRect)) {
+                    for (r in listOfNotNull(panel.pillRect, panel.buttonRect, panel.heartRect)) {
                         drawRoundRect(
                             Color.Black.copy(alpha = keep), Offset(r.left, r.top - listTop), androidx.compose.ui.geometry.Size(r.width, r.height),
                             androidx.compose.ui.geometry.CornerRadius(r.height / 2f), blendMode = BlendMode.DstOut,
@@ -594,7 +594,7 @@ private fun LyricsList(
         state.tops = tops
         state.viewH = h.toFloat()
         val overlap = with(density) { LyricsTopOverlap.toPx() }
-        state.anchor = overlap + if (synced) (h - overlap) * AnchorShare else with(density) { 12.dp.toPx() }
+        state.anchor = overlap + with(density) { (if (synced) AnchorBelowHeader else 12.dp).toPx() }
         layout(w, h) {
             placeables.forEachIndexed { i, p ->
                 p.placeWithLayer(0, tops[i].roundToInt()) { translationY = state.dy(i) }
