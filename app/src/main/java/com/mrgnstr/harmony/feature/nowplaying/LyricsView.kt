@@ -1273,12 +1273,4 @@ private fun DrawScope.clipLine(vl: VLine, g: Geo, from: Float, to: Float, extraT
 /** The top of the clip of [vl] when it may reach [extra] above its line (for what rises), but never into the ink of the line above. */
 private fun stripTop(vl: VLine, extra: Float): Float = max(vl.top - extra, min(vl.floor, vl.top))
 
-/** This app's all-files access page (Android 11+); the general list where a device lacks the per-app page. */
-private fun openAllFilesAccess(context: Context) {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
-    try {
-        context.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}")))
-    } catch (e: ActivityNotFoundException) {
-        context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-    }
-}
+private fun openAllFilesAccess(context: Context) = com.mrgnstr.harmony.core.device.AllFilesAccess.openSettings(context)

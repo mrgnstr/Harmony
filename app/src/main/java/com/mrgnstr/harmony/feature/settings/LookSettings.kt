@@ -152,6 +152,16 @@ internal fun NowPlayingSettings(viewModel: SettingsViewModel, onBack: () -> Unit
     val showHaptics by viewModel.showHaptics.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val canVibrate = remember { hapticsSupported(context) }
+    var allFiles by remember { mutableStateOf(com.mrgnstr.harmony.core.device.AllFilesAccess.granted()) }
+    // Back from Android's settings page: look again.
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) allFiles = com.mrgnstr.harmony.core.device.AllFilesAccess.granted()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
 
     PageScaffold(title = SettingsPage.NowPlaying.title, onBack = onBack) {
         settingsGroup("style", "Style") {
@@ -176,9 +186,18 @@ internal fun NowPlayingSettings(viewModel: SettingsViewModel, onBack: () -> Unit
             row {
                 SwitchSettingRow(
                     title = "Animated Covers",
-                    subtitle = "Albums with a moving cover on your Navidrome server play it here and on the album page",
+                    subtitle = "Albums with a moving cover, from your Navidrome server or videos in Music/AnimatedCovers, play it here and on the album page",
                     checked = animatedCovers,
                     onCheckedChange = viewModel::setAnimatedCovers,
+                )
+            }
+            // A reinstall resets the permission, and without it the cover videos are silently not found.
+            if (animatedCovers && !allFiles) row {
+                ActionSettingRow(
+                    title = "Allow Access to Cover Videos",
+                    subtitle = "Needs all files access to read the videos in Music/AnimatedCovers (and lyrics files beside your songs)",
+                    onClick = { com.mrgnstr.harmony.core.device.AllFilesAccess.openSettings(context) },
+                    chevron = true,
                 )
             }
             // The blur around the cover only exists in the full-screen layout; classic uses its own flat cover.
