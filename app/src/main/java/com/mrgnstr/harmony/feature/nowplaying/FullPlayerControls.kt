@@ -13,6 +13,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateDpAsState
@@ -26,6 +27,12 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.unit.Constraints
+import kotlinx.coroutines.flow.drop
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.util.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.Canvas
@@ -47,6 +54,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -106,17 +114,112 @@ import com.mrgnstr.harmony.core.playback.QueueState
 import com.mrgnstr.harmony.core.playback.RepeatMode
 
 
-/** The controls' own height, title row to the shuffle/repeat row (what is between them is spread evenly); the cover is centred above it. */
+/** The controls' own height, title row to the shuffle/repeat row, with the audio info on: the blocks plus four [ControlsGap]s. The cover is centred above it. */
 internal val FullControlsHeight = 360.dp
-/** The row of the codec pill above the seek bar (the pill and the gap under it): the controls are this much shorter without the pill. */
-private val AudioInfoRowHeight = 30.dp
-/** How far the codec pill is moved (up, negative) from its row's place, so its gap to the title row equals its gap to the seek bar. */
-private val PillCentringShift = (-11).dp
-/** How far above the pill's row the controls' fading layer reaches, for the pill's shift (and a little more). */
-private val PillRoom = 16.dp
+private val MiniGap = PanelSide
+/** The wave's centre line, from the seek bar's top. */
+private val SeekTrackCentre = 20.dp
+/** Half the seek handle's height at rest (32 dp): its bottom is the seek bar's lowest visible point (not counting the time labels). */
+private val HandleHalfHeight = 16.dp
+/** The minimized play button, as a fraction of its full size (96 dp): 67.2 dp. The skip buttons go away. */
+internal const val MiniPlayScale = 0.7f
+/** How many of the cookie's 9 lobes (40° each) the play button turns through while the controls change form: 2 = 80°. */
+private const val PlaySpinLobes = 2f
+private enum class ControlsSlot { Title, Pill, Seek, Prev, Play, Next, Modes }
 
-/** The controls' height; with the audio info off the row is gone, and the title, cover and everything above move down to fill it. */
-internal fun fullControlsHeight(showAudioInfo: Boolean) = if (showAudioInfo) FullControlsHeight else FullControlsHeight - AudioInfoRowHeight
+/**
+ * Places the controls, full or minimized ([PanelState.controlsHidden] is how far it has gone, 0..1). Full: title room, pill row, seek
+ * bar, transport row and mode row spread evenly (what a Column with SpaceBetween did). Minimized: the bottom row holds the seek bar
+ * (narrower) with the shrunken play button at its right, and the pill row (codec, translation button, heart) comes down over it;
+ * previous, next and the modes row are carried down by as much as the seek bar and fade ([ControlsMotion]). One layout so every piece
+ * moves on its own path and the seek bar and buttons keep their state.
+ */
+@Composable
+private fun ControlsLayout(panel: PanelState, rowOnlyInPanel: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
+    androidx.compose.ui.layout.Layout(content, modifier) { measurables, constraints ->
+        val h = panel.controlsHidden.value
+        val sizeT = ControlsMotion.size(h)
+        val moveT = ControlsMotion.move(h)
+        val glideT = ControlsMotion.glide(h)
+        val side = 24.dp.roundToPx()
+        val w = constraints.maxWidth - 2 * side
+        val full = constraints.maxHeight
+        val by = measurables.filter { it.layoutId is ControlsSlot }.associateBy { it.layoutId as ControlsSlot }
+        val loose = Constraints(maxWidth = w)
+        val fixed = Constraints.fixedWidth(w)
+        val title = by.getValue(ControlsSlot.Title).measure(loose)
+        val pill = by.getValue(ControlsSlot.Pill).measure(fixed)
+        val prev = by.getValue(ControlsSlot.Prev).measure(loose)
+        val play = by.getValue(ControlsSlot.Play).measure(loose)
+        val next = by.getValue(ControlsSlot.Next).measure(loose)
+        val modes = by.getValue(ControlsSlot.Modes).measure(fixed)
+        val gap = MiniGap.roundToPx()
+        val miniPlayW = (play.width * MiniPlayScale).roundToInt()
+        val miniPlayH = (play.height * MiniPlayScale).roundToInt()
+        // Minimized, play alone is at the right edge; next goes away with previous.
+        val playLeft = w - miniPlayW
+        val seek = by.getValue(ControlsSlot.Seek).measure(Constraints.fixedWidth(androidx.compose.ui.util.lerp(w, playLeft - gap, sizeT.coerceIn(0f, 1f))))
+        val transport = maxOf(prev.height, play.height, next.height)
+
+        // Full: what is seen is spaced evenly. Going down: the title and artist, the pill row (its 40 dp is the heart's), the seek handle, the
+        // play button, the mode buttons. The gaps between them are equal (the time labels hang under the handle and are not counted; the
+        // boxes' empty margins are not either). The pill row has no height when there is none, and then one gap less.
+        val handleH = (HandleHalfHeight * 2).roundToPx()
+        val handleInset = (SeekTrackCentre - HandleHalfHeight).roundToPx()
+        val modesTop = full - modes.height + (modes.height - ModeButtonVisible.roundToPx()).coerceAtLeast(0) / 2
+        val rowShare = (pill.height / PillRowHeight.toPx()).coerceIn(0f, 1f)
+        // Never more than [ControlsGap]: the controls do not grow to fill room they are given (the audio info off is for saving space);
+        // short of room the gaps give way.
+        // With the audio info off, the pill row (it holds the heart and the translation button) only exists while a panel is open, and the
+        // box was sized without it. The title's room is empty then (the title is in the panel's header), so the row takes it: what is below
+        // stays where it was and the gaps do not squeeze.
+        val top = if (rowOnlyInPanel) title.height - pill.height - ControlsGap.toPx() * rowShare else title.height.toFloat()
+        val gapFull = minOf(ControlsGap.toPx(), (modesTop - top - pill.height - handleH - transport) / (3f + rowShare))
+        val pillFull = (top + gapFull * rowShare).roundToInt()
+        val handleTop = pillFull + pill.height + gapFull
+        val seekFull = (handleTop - handleInset).roundToInt()
+        val transportFull = (handleTop + handleH + gapFull).roundToInt()
+        // The bottom row: the button rests on the controls' bottom edge, and the seek bar's wave is centred on it (the times hang below).
+        val miniCentre = full - miniPlayH / 2
+        val seekMini = miniCentre - SeekTrackCentre.roundToPx()
+        fun mix(a: Int, b: Int, t: Float) = androidx.compose.ui.util.lerp(a, b, t)
+        // The pill row comes down to sit over the bottom row, the same [gapFull] above its tallest part (the play button) as it has above
+        // the seek handle in the full controls.
+        val pillMini = (miniCentre - miniPlayH / 2 - gapFull - pill.height).roundToInt()
+
+        val rowStart = (w - (prev.width + play.width + next.width + 2 * 16.dp.roundToPx())) / 2
+        val playFullX = rowStart + prev.width + 16.dp.roundToPx()
+        val nextFullX = playFullX + play.width + 16.dp.roundToPx()
+        val centreFull = transportFull + transport / 2
+        val centreMini = miniCentre
+        val centreY = mix(centreFull, centreMini, glideT)
+        // What goes away is carried down as far as the seek bar goes, so it never gets in its way.
+        val carry = ((seekMini - seekFull) * moveT).roundToInt()
+        val fade = ControlsMotion.fade(h)
+
+        layout(constraints.maxWidth, full) {
+            title.place(side, 0)
+            pill.place(side, mix(pillFull, pillMini, moveT))
+            seek.place(side, mix(seekFull, seekMini, moveT))
+            play.place(side + mix(playFullX, playLeft + miniPlayW / 2 - play.width / 2, sizeT), centreY - play.height / 2)
+            if (fade > 0.003f) {
+                prev.placeWithLayer(side + rowStart, transportFull + (transport - prev.height) / 2 + carry) { alpha = fade }
+                next.placeWithLayer(side + nextFullX, transportFull + (transport - next.height) / 2 + carry) { alpha = fade }
+                modes.placeWithLayer(side, transportFull + transport + gapFull.roundToInt() - (modes.height - ModeButtonVisible.roundToPx()).coerceAtLeast(0) / 2 + carry) { alpha = fade }
+            }
+        }
+    }
+}
+
+/** The even gap between the blocks of the full controls (title, pill row, seek handle, play button, mode buttons). */
+private val ControlsGap = 23.dp
+/** The pill row's height: the heart's visible button (the pill is centred in it). */
+private val PillRowHeight = 40.dp
+/** A mode button's visible size (inside its 48 dp touch frame). */
+private val ModeButtonVisible = 40.dp
+
+/** The controls' height; with the audio info off the row and the gap under it are gone, and the title, cover and everything above move down to fill it. */
+internal fun fullControlsHeight(showAudioInfo: Boolean) = if (showAudioInfo) FullControlsHeight else FullControlsHeight - (PillRowHeight + ControlsGap)
 
 /** Space under the controls, above the navigation bar. */
 internal val FullControlsBottomGap = 24.dp
@@ -134,121 +237,103 @@ internal fun FullPlayerControls(
 ) {
     // The controls' own box: the pill row's place is taken against it (see [PanelState.pillRowCentreY]).
     var box by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
-    Column(modifier.onGloballyPositioned { box = it; panel.controlsBox = it }.fillMaxWidth().padding(horizontal = 24.dp), verticalArrangement = Arrangement.SpaceBetween) {
-        val c = LocalCoverColors.current
-        var showQueue by remember { mutableStateOf(false) }
-        val scope = rememberCoroutineScope()
-        val lyrics by vm.lyrics.collectAsStateWithLifecycle()
-        // In a panel the title row lives in the panel's header, and the rows from the seek bar down fade away after a while.
-        val controlsShown = remember(panel) { derivedStateOf { panel.controlsHidden.value < 0.98f } }
-        val away = with(androidx.compose.ui.platform.LocalDensity.current) { 48.dp.toPx() }
-        val hide = Modifier
-            .graphicsLayer {
-                val h = panel.controlsHidden.value
-                alpha = 1f - h
-                translationY = h * away
-            }
-            .placedWhen(controlsShown)
+    val c = LocalCoverColors.current
+    var showQueue by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val lyrics by vm.lyrics.collectAsStateWithLifecycle()
+    // In a panel the title row lives in the panel's header. After a while the controls shrink to the minimized form ([ControlsLayout]):
+    // the seek bar and the play button share the bottom row, the pill row comes down over it, and the rest fades away.
+    val format by vm.format.collectAsStateWithLifecycle()
+    val showAudioInfo by vm.showAudioInfo.collectAsStateWithLifecycle()
+    val hasLyricsOptions = lyrics?.hasTranslations == true || lyrics?.hasPronunciations == true
+    val tempo by vm.tempo.collectAsStateWithLifecycle()
 
+    // Transport
+    val prevKick = rememberSkipKick(next = false)
+    val nextKick = rememberSkipKick(next = true)
+    // As in the album's ButtonGroup, a pressed skip button widens by ButtonGroupDefaults.ExpandedRatio with the fast spatial spring, but
+    // outwards only: Play is a circle, so it neither widens nor moves (the group's fixed-size children would not widen at all).
+    val prevInteraction = rememberTapInteractionSource()
+    val nextInteraction = rememberTapInteractionSource()
+    val prevPressed by prevInteraction.collectIsPressedAsState()
+    val nextPressed by nextInteraction.collectIsPressedAsState()
+    val skipMotion = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
+    val prevGrow by animateFloatAsState(if (prevPressed) 1f else 0f, skipMotion, label = "prev-width")
+    val nextGrow by animateFloatAsState(if (nextPressed) 1f else 0f, skipMotion, label = "next-width")
+
+    // Modes & overlays: Lyrics, Queue, Shuffle, Repeat, then the optional Nightcore and Haptics.
+    val shuffleFlip = rememberFlourish(bounce = 0.8f)
+    val nightcore by vm.nightcore.collectAsStateWithLifecycle()
+    val showNightcore by vm.showNightcore.collectAsStateWithLifecycle()
+    var showSpeed by remember { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val hapticsSupported = remember { com.mrgnstr.harmony.core.playback.haptics.hapticsSupported(context) }
+    val showHapticsButton = hapticsSupported && vm.showHaptics.collectAsStateWithLifecycle().value
+    var showHaptics by remember { mutableStateOf(false) }
+    val buttons = 4 + (if (showNightcore) 1 else 0) + (if (showHapticsButton) 1 else 0)
+
+    ControlsLayout(panel, !showAudioInfo, modifier.onGloballyPositioned { box = it; panel.controlsBox = it }) {
         // The title block is drawn by the sheet ([PlayingTitle]), which slides it into the panels' header; this keeps its room.
-        Spacer(Modifier.height(TitleRowHeight))
+        Spacer(Modifier.layoutId(ControlsSlot.Title).height(TitleRowHeight))
 
-        // The pill sits above its row's top (see [PillCentringShift]), and a layer with an alpha below 1 cuts what lies outside its bounds:
-        // the top of the pill was cut off as the controls went. So the layer reaches up [PillRoom] past the row: the room is added inside it
-        // and taken off again outside, which leaves everything where it was.
-        val room = with(androidx.compose.ui.platform.LocalDensity.current) { PillRoom.roundToPx() }
-        Column(
-            Modifier
-                .layout { m, c -> val placed = m.measure(c); layout(placed.width, placed.height - room) { placed.place(0, -room) } }
-                .then(hide)
-                .padding(top = PillRoom),
+        // Without the pill the row has no height, except as far as a lyrics panel needs it for its translation button.
+        // With it, the row is as tall as the heart's button and the pill is centred in it (the spacing between the blocks is [ControlsLayout]'s).
+        val rowModifier = if (showAudioInfo) Modifier.heightIn(min = PillRowHeight) else Modifier.layout { m, c ->
+            val p = m.measure(c)
+            // In a panel the row holds the heart (and the translation button), so it keeps their height.
+            val h = (maxOf(p.height, PillRowHeight.roundToPx()) * panel.q()).roundToInt()
+            layout(p.width, h) { p.place(0, 0) }
+        }
+        Box(
+            Modifier.layoutId(ControlsSlot.Pill).fillMaxWidth().then(rowModifier)
+                .onGloballyPositioned { row ->
+                    // Against the controls' box, not the screen: the heart is drawn in another layer that rides the sheet like this one, so a
+                    // screen position (which already has the ride in it) would be moved by it a second time.
+                    val b = box
+                    if (b != null && b.isAttached && row.isAttached) panel.pillRowCentreY = b.localPositionOf(row, androidx.compose.ui.geometry.Offset(0f, row.size.height / 2f)).y
+                },
+            contentAlignment = Alignment.Center,
         ) {
-            val format by vm.format.collectAsStateWithLifecycle()
-            val showAudioInfo by vm.showAudioInfo.collectAsStateWithLifecycle()
-            val hasLyricsOptions = lyrics?.hasTranslations == true || lyrics?.hasPronunciations == true
-            // Without the pill the row has no height, except as far as a lyrics panel needs it for its translation button.
-            val rowModifier = if (showAudioInfo) Modifier.padding(bottom = 4.dp) else Modifier.layout { m, c ->
-                val p = m.measure(c)
-                // In a panel the row holds the heart (and the translation button), so it keeps their height.
-                val h = (maxOf(p.height, 40.dp.roundToPx()) * panel.q()).roundToInt()
-                layout(p.width, h) { p.place(0, 0) }
-            }
-            // The row's 4 dp gap puts the pill close under the seek bar's handle but ~30 dp from the title, so it is moved up to sit
-            // evenly between the two (an offset: the layout, and with it the controls' spread, stays as it was).
-            Box(
-                Modifier.fillMaxWidth().offset(y = if (showAudioInfo) PillCentringShift else 0.dp).then(rowModifier)
-                    .onGloballyPositioned { row ->
-                        // Against the controls' box, not the screen: the heart is drawn in another layer that rides the sheet like this one, so a
-                        // screen position (which already has the ride in it) would be moved by it a second time.
-                        val b = box
-                        if (b != null && b.isAttached && row.isAttached) panel.pillRowCentreY = b.localPositionOf(row, androidx.compose.ui.geometry.Offset(0f, row.size.height / 2f)).y
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (showAudioInfo) format?.let { FormatPill(it, panel) }
-                // Translations and pronunciations: only over lyrics that have them.
-                if (hasLyricsOptions) {
-                    LyricsOptions(
-                        lyrics?.hasTranslations == true, lyrics?.hasPronunciations == true, panel,
-                        Modifier
-                            .align(Alignment.CenterStart)
-                            .graphicsLayer { alpha = panel.q() }
-                            .placedWhen(remember(panel) { derivedStateOf { panel.q() > 0.5f } }),
-                    )
-                }
-            }
-            val tempo by vm.tempo.collectAsStateWithLifecycle()
-            Box(Modifier.onGloballyPositioned { panel.controlsTop = panel.layerRect(it)?.top ?: it.positionInRoot().y }) { SeekBar(progress, tempo, snap.isPlaying, vm::seekTo) }
-        }
-
-        // Transport
-        val prevKick = rememberSkipKick(next = false)
-        val nextKick = rememberSkipKick(next = true)
-        // As in the album's ButtonGroup, a pressed skip button widens by ButtonGroupDefaults.ExpandedRatio with the fast spatial spring, but
-        // outwards only: Play is a circle, so it neither widens nor moves (the group's fixed-size children would not widen at all).
-        val prevInteraction = rememberTapInteractionSource()
-        val nextInteraction = rememberTapInteractionSource()
-        val prevPressed by prevInteraction.collectIsPressedAsState()
-        val nextPressed by nextInteraction.collectIsPressedAsState()
-        val skipMotion = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
-        val prevGrow by animateFloatAsState(if (prevPressed) 1f else 0f, skipMotion, label = "prev-width")
-        val nextGrow by animateFloatAsState(if (nextPressed) 1f else 0f, skipMotion, label = "next-width")
-        Row(hide.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(width = 84.dp, height = 64.dp), contentAlignment = Alignment.CenterEnd) {
-                FilledTonalIconButton(
-                    onClick = { prevKick.kick(); vm.previous() }, enabled = snap.hasPrevious || progress.positionMs > 3_000, shapes = IconButtonDefaults.shapes(),
-                    interactionSource = prevInteraction,
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = c.tonal, contentColor = c.text, disabledContainerColor = c.tonal, disabledContentColor = c.text.copy(alpha = 0.38f),
-                    ),
-                    modifier = Modifier.requiredSize(width = 84.dp * (1f + ButtonGroupDefaults.ExpandedRatio * prevGrow), height = 64.dp),
-                ) { SkipIcon(Symbols.SkipPrevious, "Previous", prevKick, size = 32.dp) }
-            }
-            // The glyph is cut out of the white button (an offscreen layer lets it clear the container), so the cover shows through.
-            PlayButton(snap.isPlaying, vm::togglePlayPause, buffering = snap.isBuffering)
-            Box(Modifier.size(width = 84.dp, height = 64.dp), contentAlignment = Alignment.CenterStart) {
-                FilledTonalIconButton(
-                    onClick = { nextKick.kick(); vm.next() }, enabled = snap.hasNext, shapes = IconButtonDefaults.shapes(),
-                    interactionSource = nextInteraction,
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = c.tonal, contentColor = c.text, disabledContainerColor = c.tonal, disabledContentColor = c.text.copy(alpha = 0.38f),
-                    ),
-                    modifier = Modifier.requiredSize(width = 84.dp * (1f + ButtonGroupDefaults.ExpandedRatio * nextGrow), height = 64.dp),
-                ) { SkipIcon(Symbols.SkipNext, "Next", nextKick, size = 32.dp) }
+            // Minimized, the audio info and the translation button go; the heart stays, over the play button.
+            if (showAudioInfo) format?.let { FormatPill(it, panel, Modifier.graphicsLayer { alpha = ControlsMotion.fade(panel.controlsHidden.value) }) }
+            // Translations and pronunciations: only over lyrics that have them.
+            if (hasLyricsOptions) {
+                LyricsOptions(
+                    lyrics?.hasTranslations == true, lyrics?.hasPronunciations == true, panel,
+                    Modifier
+                        .align(Alignment.CenterStart)
+                        // Minimized, it goes with the audio info (only the heart stays).
+                        .graphicsLayer { alpha = panel.q() * ControlsMotion.fade(panel.controlsHidden.value) }
+                        .placedWhen(remember(panel) { derivedStateOf { panel.q() > 0.5f && ControlsMotion.fade(panel.controlsHidden.value) > 0.02f } }),
+                )
             }
         }
+        Box(Modifier.layoutId(ControlsSlot.Seek).onGloballyPositioned { panel.controlsTop = panel.layerRect(it)?.top ?: it.positionInRoot().y }) {
+            SeekBar(progress, tempo, snap.isPlaying, snap.wantsToPlay, vm::seekTo)
+        }
 
-        // Modes & overlays: Lyrics, Queue, Shuffle, Repeat, then the optional Nightcore and Haptics.
-        val shuffleFlip = rememberFlourish(bounce = 0.8f)
-        val nightcore by vm.nightcore.collectAsStateWithLifecycle()
-        val showNightcore by vm.showNightcore.collectAsStateWithLifecycle()
-        var showSpeed by remember { mutableStateOf(false) }
-        val context = androidx.compose.ui.platform.LocalContext.current
-        val hapticsSupported = remember { com.mrgnstr.harmony.core.playback.haptics.hapticsSupported(context) }
-        val showHapticsButton = hapticsSupported && vm.showHaptics.collectAsStateWithLifecycle().value
-        var showHaptics by remember { mutableStateOf(false) }
-        val buttons = 4 + (if (showNightcore) 1 else 0) + (if (showHapticsButton) 1 else 0)
-        BoxWithConstraints(hide.fillMaxWidth()) {
+        Box(Modifier.layoutId(ControlsSlot.Prev).size(width = 84.dp, height = 64.dp), contentAlignment = Alignment.CenterEnd) {
+            FilledTonalIconButton(
+                onClick = { prevKick.kick(); vm.previous() }, enabled = snap.hasPrevious || progress.positionMs > 3_000, shapes = IconButtonDefaults.shapes(),
+                interactionSource = prevInteraction,
+                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = c.tonal, contentColor = c.text, disabledContainerColor = c.tonal, disabledContentColor = c.text.copy(alpha = 0.38f),
+                ),
+                modifier = Modifier.requiredSize(width = 84.dp * (1f + ButtonGroupDefaults.ExpandedRatio * prevGrow), height = 64.dp),
+            ) { SkipIcon(Symbols.SkipPrevious, "Previous", prevKick, size = 32.dp) }
+        }
+        // The glyph is cut out of the white button (an offscreen layer lets it clear the container), so the cover shows through.
+        // Minimized, play shrinks (uniformly: it is round) and moves into the seek bar's row, centred on the wave. It turns [PlaySpinLobes] cookie lobes
+        // clockwise on its way (counter-clockwise back), on the same curve as its rise, so the turn goes with its movement.
+        PlayButton(snap.wantsToPlay, vm::togglePlayPause, buffering = snap.isBuffering, modifier = Modifier.layoutId(ControlsSlot.Play).graphicsLayer { lerp(1f, MiniPlayScale, ControlsMotion.size(panel.controlsHidden.value)).let { scaleX = it; scaleY = it } }, spin = { ControlsMotion.glide(panel.controlsHidden.value).coerceIn(0f, 1f) * PlaySpinLobes })
+        Box(
+            Modifier.layoutId(ControlsSlot.Next).size(width = 84.dp, height = 64.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            NextButton({ nextKick.kick(); vm.next() }, snap.hasNext, nextInteraction, nextGrow, nextKick)
+        }
+
+        BoxWithConstraints(Modifier.layoutId(ControlsSlot.Modes).fillMaxWidth()) {
             // A row that never squishes its buttons: the gaps give way first (14 dp down to 4), then the buttons drop their
             // 48 dp touch frame and stand at their own 40 dp.
             val gap = ((maxWidth - ModeButtonFrame * buttons) / (buttons - 1)).coerceIn(ModeGapMin, ModeGapMax)
@@ -302,21 +387,35 @@ internal fun FullPlayerControls(
                 }
             }
         }
-        if (showNightcore && showSpeed) {
-            val speed by vm.nightcoreSpeed.collectAsStateWithLifecycle()
-            NightcoreSheet(speed, vm::setNightcoreSpeed, onDismiss = { showSpeed = false })
-        }
-        if (showHapticsButton && showHaptics) HapticsSheet(vm, onDismiss = { showHaptics = false })
-        if (showQueue) NowPlayingPopupTheme {
-            QueueModalSheet(
-                queue = queue,
-                onSkipToIndex = vm::skipToQueueIndex,
-                onRemoveIndex = vm::removeQueueItem,
-                onMove = vm::moveQueueItem,
-                onDismiss = { showQueue = false },
-            )
-        }
     }
+    if (showNightcore && showSpeed) {
+        val speed by vm.nightcoreSpeed.collectAsStateWithLifecycle()
+        NightcoreSheet(speed, vm::setNightcoreSpeed, onDismiss = { showSpeed = false })
+    }
+    if (showHapticsButton && showHaptics) HapticsSheet(vm, onDismiss = { showHaptics = false })
+    if (showQueue) NowPlayingPopupTheme {
+        QueueModalSheet(
+            queue = queue,
+            onSkipToIndex = vm::skipToQueueIndex,
+            onRemoveIndex = vm::removeQueueItem,
+            onMove = vm::moveQueueItem,
+            onDismiss = { showQueue = false },
+        )
+    }
+}
+
+/** The next button. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun NextButton(onClick: () -> Unit, enabled: Boolean, interaction: androidx.compose.foundation.interaction.MutableInteractionSource, grow: Float, kick: SkipKick) {
+    val c = LocalCoverColors.current
+    FilledTonalIconButton(
+        onClick = onClick, enabled = enabled, shapes = IconButtonDefaults.shapes(), interactionSource = interaction,
+        colors = IconButtonDefaults.filledTonalIconButtonColors(
+            containerColor = c.tonal, contentColor = c.text, disabledContainerColor = c.tonal, disabledContentColor = c.text.copy(alpha = 0.38f),
+        ),
+        modifier = Modifier.requiredSize(width = 84.dp * (1f + ButtonGroupDefaults.ExpandedRatio * grow), height = 64.dp),
+    ) { SkipIcon(Symbols.SkipNext, "Next", kick, size = 32.dp) }
 }
 
 /** The heart: pops when switched. */
@@ -337,6 +436,9 @@ internal fun FavouriteToggle(favourite: Boolean, onToggle: () -> Unit) {
 @Composable
 private fun LyricsOptions(hasTranslations: Boolean, hasPronunciations: Boolean, panel: PanelState, modifier: Modifier = Modifier) {
     var open by remember { mutableStateOf(false) }
+    // While the menu is open the controls do not minimize (they would take the button from under it).
+    LaunchedEffect(open) { panel.menuOpen = open }
+    DisposableEffect(panel) { onDispose { panel.menuOpen = false } }
     Box(modifier) {
         DisposableEffect(panel) { onDispose { panel.buttonRect = null } }
         // Only the frost is clipped to a circle: clipping the button too would cut off its corner morph.
@@ -590,10 +692,20 @@ private fun FormatPill(tag: FormatTag, panel: PanelState, modifier: Modifier = M
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun SeekBar(progress: PlaybackProgress, tempo: com.mrgnstr.harmony.core.tempo.Tempo?, playing: Boolean, onSeek: (Long) -> Unit) {
+private fun SeekBar(progress: PlaybackProgress, tempo: com.mrgnstr.harmony.core.tempo.Tempo?, playing: Boolean, wantsToPlay: Boolean, onSeek: (Long) -> Unit) {
     var dragging by remember { mutableStateOf<Float?>(null) }
     val duration = progress.durationMs.coerceAtLeast(1L)
-    val fraction = dragging ?: (progress.positionMs.toFloat() / duration).coerceIn(0f, 1f)
+    // Where the bar was sent: shown from the moment the finger lets go until the player reports it is there. The player takes a moment
+    // (and reports a few times a second), and the bar used to fall back to the old position for that moment and then jump.
+    var sent by remember { mutableStateOf<Float?>(null) }
+    LaunchedEffect(progress.positionMs, sent, duration) {
+        val target = sent ?: return@LaunchedEffect
+        if (kotlin.math.abs(progress.positionMs - target * duration) < 500f) sent = null
+    }
+    LaunchedEffect(sent) { if (sent != null) { delay(1_500); sent = null } }
+    LaunchedEffect(duration) { sent = null }
+    fun seek(f: Float) { sent = f; onSeek((f * duration).toLong()) }
+    val fraction = dragging ?: sent ?: (progress.positionMs.toFloat() / duration).coerceIn(0f, 1f)
     // The player reports its position a few times a second; between reports the bar moves on the frame clock, so it glides
     // instead of stepping (a step is a visible jump on a short song). A new report only corrects it when it has drifted
     // (a seek, a new song, a stall), so the ordinary report neither jerks it nor sets it back.
@@ -612,7 +724,7 @@ private fun SeekBar(progress: PlaybackProgress, tempo: com.mrgnstr.harmony.core.
         }
     }
     val grip = animateFloatAsState(if (dragging != null) 1f else 0f, MaterialTheme.motionScheme.fastSpatialSpec(), label = "grip")
-    val amplitude = animateFloatAsState(if (playing && dragging == null) 1f else 0f, MaterialTheme.motionScheme.slowEffectsSpec(), label = "wave")
+    val amplitude = animateFloatAsState(if (wantsToPlay && dragging == null) 1f else 0f, MaterialTheme.motionScheme.slowEffectsSpec(), label = "wave")
     // Eased, so a new song or a tempo change speeds the wave up or slows it down instead of switching.
     val waveSpeed = animateFloatAsState(waveSpeedDp(tempo, progress.positionMs, speed), MaterialTheme.motionScheme.slowEffectsSpec(), label = "waveSpeed")
     Column {
@@ -621,18 +733,18 @@ private fun SeekBar(progress: PlaybackProgress, tempo: com.mrgnstr.harmony.core.
                 .fillMaxWidth()
                 .height(40.dp)
                 .pointerInput(duration) {
-                    detectTapGestures { offset -> onSeek((offset.x / size.width).coerceIn(0f, 1f).times(duration).toLong()) }
+                    detectTapGestures { offset -> seek((offset.x / size.width).coerceIn(0f, 1f)) }
                 }
                 .pointerInput(duration) {
                     detectHorizontalDragGestures(
                         onDragStart = { dragging = (it.x / size.width).coerceIn(0f, 1f) },
-                        onDragEnd = { dragging?.let { f -> onSeek((f * duration).toLong()) }; dragging = null },
+                        onDragEnd = { dragging?.let { f -> seek(f) }; dragging = null },
                         onDragCancel = { dragging = null },
                     ) { change, _ -> change.consume(); dragging = (change.position.x / size.width).coerceIn(0f, 1f) }
                 },
             contentAlignment = Alignment.CenterStart,
         ) {
-            WaveTrack({ dragging ?: smooth.floatValue }, amplitude, waveSpeed, grip, LocalCoverColors.current, Modifier.matchParentSize())
+            WaveTrack({ dragging ?: sent ?: smooth.floatValue }, amplitude, waveSpeed, grip, LocalCoverColors.current, Modifier.matchParentSize())
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(clock((fraction * duration / speed).toLong()), style = MaterialTheme.typography.labelMedium, color = LocalCoverColors.current.textSoft)

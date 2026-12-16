@@ -118,6 +118,34 @@ private fun radialProfile(polygon: RoundedPolygon): FloatArray {
 private val CircleProfile by lazy { radialProfile(MaterialShapes.Circle) }
 private val CookieProfile by lazy { radialProfile(MaterialShapes.Cookie9Sided) }
 
+/** Number of lobes of the playing shape: turning it by one lobe leaves it looking as it was. */
+private const val CookieLobes = 9
+
+/**
+ * [radii] with nothing past the layer's edge: a profile is normalised to its bounding box, so a lobe whose tip is not on an axis (every
+ * one of them, once the shape has turned) reaches a little past 1 and was cut off by the layer's bounds.
+ */
+private fun fitted(radii: FloatArray): FloatArray {
+    var m = 0f
+    for (r in radii) if (r > m) m = r
+    if (m <= 1f) return radii
+    return FloatArray(radii.size) { radii[it] / m }
+}
+
+/** [radii] turned clockwise by [by] directions (fractions are blended). */
+private fun turned(radii: FloatArray, by: Float): FloatArray {
+    if (abs(by) < 1e-4f) return radii
+    val n = radii.size
+    return FloatArray(n) { k ->
+        val p = k - by
+        val i = Math.floor(p.toDouble()).toInt()
+        val f = p - i
+        val a = radii[Math.floorMod(i, n)]
+        val b = radii[Math.floorMod(i + 1, n)]
+        a + (b - a) * f
+    }
+}
+
 /** A snapshot of a morph ([radii] is copied): a new instance is set on the layer every frame, as Compose caches a shape's outline. */
 @Stable
 private class MorphingShape(radii: FloatArray) : Shape {
@@ -139,11 +167,14 @@ private class MorphingShape(radii: FloatArray) : Shape {
     }
 }
 
+/** The full-size play button's side. */
+internal val FullPlayButtonSize = 96.dp
+
 /** Now Playing's big play/pause button, in the cover's colours; the glyph is cut out so the cover shows through. */
 @Composable
-fun PlayButton(playing: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier, buffering: Boolean = false) {
+fun PlayButton(playing: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier, buffering: Boolean = false, spin: () -> Float = { 0f }) {
     val c = LocalCoverColors.current
-    MorphingPlayButton(playing, onToggle, 96.dp, 44.dp, c.accent, c.onAccent, cutOut = true, modifier = modifier, buffering = buffering)
+    MorphingPlayButton(playing, onToggle, FullPlayButtonSize, 44.dp, c.accent, c.onAccent, cutOut = true, modifier = modifier, buffering = buffering, spin = spin)
 }
 
 /**
@@ -162,6 +193,8 @@ fun MorphingPlayButton(
     modifier: Modifier = Modifier,
     cutOut: Boolean = false,
     buffering: Boolean = false,
+    /** The cookie's turn, in lobes (the cookie looks the same after each whole one): the shape turns clockwise, the glyph stays upright. */
+    spin: () -> Float = { 0f },
 ) {
     val density = LocalDensity.current
     val pressedCorners = IconButtonDefaults.toggleableShapes().pressedShape as CornerBasedShape
@@ -212,7 +245,7 @@ fun MorphingPlayButton(
             compositingStrategy = CompositingStrategy.Offscreen
             val t = blend.value
             for (k in shown.indices) shown[k] = max(0f, from[k] + (to[k] - from[k]) * t)
-            shape = MorphingShape(shown)
+            shape = MorphingShape(fitted(turned(shown, spin() * (Directions / CookieLobes.toFloat()))))
             clip = true
         },
     ) {

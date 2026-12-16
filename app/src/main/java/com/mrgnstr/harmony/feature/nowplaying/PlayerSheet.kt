@@ -297,7 +297,7 @@ fun PlayerSheet(
     // Whether the current drag began with the mini player resting.
     val fromRest = remember { mutableStateOf(false) }
     StatusBarIconsFollowCover(state, coverColors, panelOpen = panel.panel != NowPlayingPanel.None, classic = classic)
-    ControlsAutoHide(panel, snap.isPlaying)
+    ControlsAutoHide(panel, snap.wantsToPlay)
     LaunchedEffect(state, panel) {
         // Collapsed: the lyrics stay open for next time; the queue does not.
         snapshotFlow { state.progress.value < 0.01f && !state.progress.isRunning }.collect { if (it && panel.panel == NowPlayingPanel.Queue) panel.reset() }
@@ -384,9 +384,9 @@ fun PlayerSheet(
         // strips are made once per cover and cannot move with it).
         val animateCover = com.mrgnstr.harmony.core.artwork.animatedCoversAllowed() && (classic || (shaderBlur && liveBlur))
         // Pausing slows the cover down to a stop instead of halting it; playing again brings it back up to speed.
-        val coverRate = remember { Animatable(if (snap.isPlaying) 1f else 0f) }
-        LaunchedEffect(snap.isPlaying) {
-            if (snap.isPlaying) coverRate.animateTo(1f, tween(CoverSpeedUpMs, easing = FastOutSlowInEasing))
+        val coverRate = remember { Animatable(if (snap.wantsToPlay) 1f else 0f) }
+        LaunchedEffect(snap.wantsToPlay) {
+            if (snap.wantsToPlay) coverRate.animateTo(1f, tween(CoverSpeedUpMs, easing = FastOutSlowInEasing))
             else coverRate.animateTo(0f, tween(CoverSlowDownMs, easing = FastOutSlowInEasing))
         }
         val lifecycleState = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
@@ -606,7 +606,7 @@ fun PlayerSheet(
                         MarqueeText(snap.artist, MaterialTheme.typography.bodySmall, MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     MorphingPlayButton(
-                        snap.isPlaying, viewModel::togglePlayPause, size = 48.dp, glyph = 24.dp, buffering = snap.isBuffering,
+                        snap.wantsToPlay, viewModel::togglePlayPause, size = 48.dp, glyph = 24.dp, buffering = snap.isBuffering,
                         containerColor = MaterialTheme.colorScheme.secondaryContainer, contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     )
                     val nextKick = rememberSkipKick(next = true, reach = 6.dp)
@@ -776,7 +776,7 @@ fun PlayerSheet(
                     Box(Modifier.fillMaxSize().graphicsLayer(riding).graphicsLayer { alpha = sceneAlpha() }) {
                         LyricsView(
                             lyrics, progress, snap.isPlaying, viewModel::positionNow, panel, listTop - listOverlap, fileAccess, { (1f - panel.q()) * (fullArtY + fullArt - listTop + listOverlap).coerceAtLeast(0f) }, viewModel::seekTo,
-                            offsetMs = lyricsOffset,
+                            offsetMs = lyricsOffset, wantsToPlay = snap.wantsToPlay,
                             modifier = Modifier
                                 .offset { IntOffset(0, (listTop - listOverlap).roundToInt()) }
                                 .size(with(density) { screenW.toDp() }, with(density) { (screenH - listTop + listOverlap).toDp() }),

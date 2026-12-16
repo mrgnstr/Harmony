@@ -1,6 +1,7 @@
 package com.mrgnstr.harmony.feature.nowplaying
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -70,9 +71,42 @@ enum class NowPlayingPanel { None, Lyrics, Queue }
 /** Side of the small header cover. */
 internal val PanelCoverSize = 96.dp
 internal val PanelSide = 24.dp
+/** The song title's size in a panel's header (the player's is 24 sp). */
+private val PanelTitleSize = 22.sp
 /** Gap between the status bar and the header. */
 internal val PanelHeaderTop = PanelSide
 internal val PanelHeaderGap = PanelSide / 2
+
+/**
+ * How the full controls turn into the minimized ones and back, as one number ([PanelState.controlsHidden], 0 = full, 1 = minimized) that
+ * a spring drives (a little bounce, as the expressive motion scheme's spatial springs have) and each part shapes its own way, so they
+ * do not all move in a straight line together. The seek bar narrows early (ease out) and goes down late (ease in), so it has become
+ * narrow before it meets the play button's row; the play button's sideways move and shrink are early too, its rise is a plain ease.
+ * What goes away is carried down with the seek bar and is gone before the others arrive. The shaped values go past 0..1 a little
+ * where the spring does (the bounce): clamp them where that would break something (a width).
+ */
+internal object ControlsMotion {
+    val Spring = spring<Float>(dampingRatio = 0.78f, stiffness = 380f, visibilityThreshold = 0.001f)
+    private val Out = androidx.compose.animation.core.CubicBezierEasing(0f, 0f, 0.2f, 1f)
+    private val In = androidx.compose.animation.core.CubicBezierEasing(0.4f, 0f, 1f, 1f)
+
+    private fun shaped(e: androidx.compose.animation.core.Easing, h: Float): Float {
+        val c = h.coerceIn(0f, 1f)
+        return e.transform(c) + (h - c)
+    }
+
+    /** Width and sideways moves: done early. */
+    fun size(h: Float): Float = shaped(Out, h)
+
+    /** The seek bar's way down, and what goes with it: done last. */
+    fun move(h: Float): Float = shaped(In, h)
+
+    /** The play button's rise. */
+    fun glide(h: Float): Float = shaped(androidx.compose.animation.core.FastOutSlowInEasing, h)
+
+    /** What goes away: opaque at 0, gone by 45% of the way. */
+    fun fade(h: Float): Float = 1f - androidx.compose.animation.core.FastOutSlowInEasing.transform((h / 0.45f).coerceIn(0f, 1f))
+}
 
 /** How long the controls stay after the last touch while a song plays in a panel. */
 private const val ControlsHideDelayMs = 5_000L
@@ -90,7 +124,7 @@ class PanelState internal constructor(initial: NowPlayingPanel) {
     /** 0 = the cover, 1 = the panel. */
     val open = Animatable(if (initial == NowPlayingPanel.None) 0f else 1f)
 
-    /** 0 = controls shown, 1 = hidden. */
+    /** 0 = full controls, 1 = minimized (the seek bar and the play button in one row at the bottom, the pill row over it; the rest gone). */
     val controlsHidden = Animatable(0f)
 
     /** Top of the seek bar (screen px): the lyrics fade out above it. */
@@ -126,6 +160,11 @@ class PanelState internal constructor(initial: NowPlayingPanel) {
     /** Counts every touch, to restart the hide timer. */
     var touchTick by mutableIntStateOf(0)
     internal var revealNext = false
+    /** Set by a tap on an empty spot of the full controls: they minimize at once (instead of after the delay). */
+    internal var hideNext = false
+
+    /** The translation/pronunciation menu is open: the controls stay full while it is. */
+    var menuOpen by mutableStateOf(false)
 
     var showTranslation by mutableStateOf(true)
     var showPronunciation by mutableStateOf(true)
@@ -164,36 +203,37 @@ fun rememberPanelState(): PanelState = rememberSaveable(
 
 /**
  * Hides the controls [ControlsHideDelayMs] after the last touch while a song plays in the lyrics, and brings them back for any touch
- * in the bottom part of the screen (below [zoneTop]). Paused, they stay.
+ * in the bottom part of the screen (see [FullPlayerControls]'s tap area). Paused, they stay.
  */
 @Composable
 internal fun ControlsAutoHide(panel: PanelState, playing: Boolean) {
     val on = panel.panel == NowPlayingPanel.Lyrics
-    LaunchedEffect(on, playing, panel.touchTick) {
+    LaunchedEffect(on, playing, panel.touchTick, panel.menuOpen) {
         val hidden = panel.controlsHidden
+        if (panel.hideNext) {
+            panel.hideNext = false
+            if (on && playing) { hidden.animateTo(1f, ControlsMotion.Spring); return@LaunchedEffect }
+        }
         val reveal = panel.revealNext || !on || !playing
         panel.revealNext = false
         val h = hidden.value
-        if (reveal && h > 0f) hidden.animateTo(0f, tween(250))
-        else if (!reveal && h > 0f && h < 1f) hidden.animateTo(if (h < 0.5f) 0f else 1f, tween(250))
-        if (on && playing) {
+        if (reveal && h > 0f) hidden.animateTo(0f, ControlsMotion.Spring)
+        else if (!reveal && h > 0f && h < 1f) hidden.animateTo(if (h < 0.5f) 0f else 1f, ControlsMotion.Spring)
+        // Not while the translation menu is open (the timer starts again when it closes).
+        if (on && playing && !panel.menuOpen) {
             delay(ControlsHideDelayMs)
-            hidden.animateTo(1f, tween(350))
+            hidden.animateTo(1f, ControlsMotion.Spring)
         }
     }
 }
 
-/** Sees every touch first (without taking it) to restart the hide timer; a touch below [zoneTop] while hidden brings the controls back and is used up. */
+/** Sees every touch first (without taking it) to restart the hide timer. Bringing the controls back is the minimized controls' own tap area. */
 internal fun Modifier.panelTouches(panel: PanelState, zoneTop: () -> Float): Modifier = pointerInput(panel) {
     awaitPointerEventScope {
         while (true) {
             val event = awaitPointerEvent(PointerEventPass.Initial)
             val down = event.changes.firstOrNull { it.changedToDown() } ?: continue
             if (panel.panel == NowPlayingPanel.None) continue
-            if (panel.controlsHidden.value > 0.5f && down.position.y >= zoneTop()) {
-                panel.revealNext = true
-                event.changes.forEach { it.consume() }
-            }
             panel.touchTick++
         }
     }
@@ -265,7 +305,18 @@ internal fun PlayingTitle(
             },
         ) {
             // The title opens the album; the artist opens the artist, or a menu to pick one when the credit names several.
-            Box(Modifier.clickable(interactionSource = null, indication = null) { onOpenAlbum() }) { MarqueeText(snap.title, title, c.text) }
+            // In a panel the title is [PanelTitleSize] instead of the player's size. It is scaled (about its bottom left, so it keeps its gap to
+            // the artist) rather than given another font size: a style that changed with the panel's own animation was laid out again on every
+            // frame (see [away]). The scale is gone again as the title goes into the mini player, whose sizes the text then has.
+            Box(
+                Modifier
+                    .graphicsLayer {
+                        val s = 1f - (1f - PanelTitleSize.value / big.fontSize.value) * panel.q() * sheetProgress()
+                        scaleX = s; scaleY = s
+                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 1f)
+                    }
+                    .clickable(interactionSource = null, indication = null) { onOpenAlbum() },
+            ) { MarqueeText(snap.title, title, c.text) }
             var picking by remember { mutableStateOf(false) }
             Box(
                 Modifier.clickable(interactionSource = null, indication = null) {
@@ -323,14 +374,16 @@ internal fun PlayingFavourite(
             .offset {
                 val q = if (inPillRow) 1f else panel.q()
                 val target = panel.pillRowCentreY.takeUnless { it.isNaN() }?.let { restCentreY - titleHalf + it } ?: restCentreY
-                IntOffset((screenW - side - frame).roundToInt(), (androidx.compose.ui.util.lerp(restCentreY, target, q) - frame / 2f).roundToInt())
+                // Minimized, it moves in so its centre is over the play button's (which is smaller and further in than the heart's rest place). On the same curve as the pill row's way down, so it travels in a straight line.
+                val inward = (FullPlayButtonSize.toPx() * MiniPlayScale / 2f - frame / 2f) * ControlsMotion.move(panel.controlsHidden.value)
+                IntOffset((screenW - side - frame - inward).roundToInt(), (androidx.compose.ui.util.lerp(restCentreY, target, q) - frame / 2f).roundToInt())
             }
             .then(modifier)
             .size(HeartFrame)
             .graphicsLayer {
                 val q = panel.q()
-                // None in the mini player; in a panel it goes with the controls (the pill and the translation button do).
-                alpha = (1f - (1f - sheetProgress()) * q * 2f).coerceIn(0f, 1f) * (1f - panel.controlsHidden.value * (if (inPillRow) 1f else q))
+                // None in the mini player; it stays when the controls minimize (as the pill and the translation button do).
+                alpha = (1f - (1f - sheetProgress()) * q * 2f).coerceIn(0f, 1f)
             },
         contentAlignment = Alignment.Center,
     ) {

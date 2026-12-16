@@ -44,6 +44,13 @@ data class PlaybackSnapshot(
     val isRemote: Boolean = false,
 ) {
     val songId: Long? get() = mediaId?.toLongOrNull()
+
+    /**
+     * Playing, or meant to be and waiting for data (a seek, the next song, a slow stream). What the UI shows as "playing": [isPlaying]
+     * alone is false for the moment of every seek and song change, which looked like a pause (the play button flipped, the wave went
+     * flat, the controls came back). A real pause is neither. Clocks that follow the position still go by [isPlaying].
+     */
+    val wantsToPlay: Boolean get() = isPlaying || isBuffering
 }
 
 /** [speed]: the playback rate (1 normally, [NightcoreSpeed] in nightcore); positions are in the song's own time, which passes [speed] times as fast. */

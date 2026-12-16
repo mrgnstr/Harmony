@@ -182,7 +182,12 @@ private const val LiftEm = 0.065f
 /** How far the view reaches up under the header: the fade at the top has this much room above the first line that can rest. */
 internal val LyricsTopOverlap = 36.dp
 private val TopFade = 72.dp
-private val BottomFade = 96.dp
+/** The same as [TopFade], so the lyrics fade out alike at both ends. */
+private val BottomFade = TopFade
+/** A tap this far above the controls (and anywhere below) that misses their buttons switches them between full and minimized. */
+private val MiniTapReach = 96.dp
+/** How many steps the eased fade is built from at each end. */
+private const val FadeSteps = 12
 
 /** Where the sung line rests: this far below the header (the overlap is the part of the view that reaches up under it). */
 private val AnchorBelowHeader = 24.dp
@@ -197,7 +202,8 @@ private val FollowEasing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
 private const val OverlapMs = 150L
 private const val StaggerMs = 45f
 private const val StaggerMax = 7
-private const val BrowseResumeMs = 3_500L
+/** How long the list must be left alone (no finger on it, nothing scrolling) before it may go back to the song at the next line. */
+private const val BrowseIdleMs = 3_000L
 
 /** What is shown, one per list row: a lyric line or the dots of a pause. */
 internal sealed class LyricRow {
@@ -320,6 +326,10 @@ private class ListState(val count: Int, initialRef: Int = 0) {
     var ref by mutableIntStateOf(initialRef)
     var browse by mutableFloatStateOf(0f)
     var browsing by mutableStateOf(false)
+    /** Browsing, and left alone for [BrowseIdleMs]: the next line that starts takes the list back to the song. */
+    var idle by mutableStateOf(false)
+    /** A finger is on the list. */
+    var touching by mutableStateOf(false)
     var tick by mutableIntStateOf(0)
     var kick by mutableIntStateOf(0)
     val off = FloatArray(count)
@@ -332,7 +342,11 @@ private class ListState(val count: Int, initialRef: Int = 0) {
         return anchor - tops[ref] - browse + off[i]
     }
 
-    /** The row being sung changed. Following: the others spring from where they were. Browsing: the list stays where the finger left it. */
+    /**
+     * The row being sung changed. Following: the others glide from where they were. Browsing: the list stays where the finger left it,
+     * until it has been left alone for a while ([idle]); then the change of row (the next line starting) takes it back to the song, with
+     * the same glide as when following.
+     */
     fun follow(new: Int, animate: Boolean = true) {
         if (new == ref) return
         val d = tops[new] - tops[ref]
@@ -341,21 +355,29 @@ private class ListState(val count: Int, initialRef: Int = 0) {
             ref = new
             return
         }
+        // How far every row is from where it will rest, once the row is the new one (looking around: plus how far the finger took it).
+        var jump = d
         if (browsing) {
-            browse -= d
-            ref = new
-            return
+            if (!idle) {
+                browse -= d
+                ref = new
+                return
+            }
+            jump = d - browse
+            browse = 0f
+            browsing = false
+            idle = false
         }
+        // A far seek starts the glide this far off (past it nothing is on screen anyway). The rest is where the row rests: nothing of the
+        // distance is left in [browse], which is never undone while following (it used to be, and the sung line stayed off its place).
         val cap = viewH * 1.2f
-        val capped = d.coerceIn(-cap, cap)
+        val capped = jump.coerceIn(-cap, cap)
         for (i in 0 until count) {
             off[i] += capped
             from[i] = off[i]
             t[i] = 0f
             delayMs[i] = if (i > new) min(i - new, StaggerMax) * StaggerMs else 0f
         }
-        // What the cap took off is a jump.
-        if (capped != d) browse += d - capped
         ref = new
         kick++
     }
@@ -418,29 +440,54 @@ internal fun LyricsView(
     slide: () -> Float,
     onSeek: (Long) -> Unit,
     offsetMs: Int = 0,
+    /** Playing or about to be (a seek's wait): what the glow and the blur show; [playing] is the real one, for the clock. */
+    wantsToPlay: Boolean = playing,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
     val topFade = with(density) { TopFade.toPx() }
     val bottomFade = with(density) { BottomFade.toPx() }
     val aboveControls = with(density) { 6.dp.toPx() }
+    val miniReach = with(density) { MiniTapReach.toPx() }
     val frosted = liveChromeBlur(panel.frost)
     Box(
         modifier
-            // While the controls are shown, a touch that starts in their area is theirs (the gaps between the buttons would otherwise
-            // reach the lines under them and seek); it is held back from the lines until the finger is up.
-            .pointerInput(panel, listTop) {
+            // A touch that starts in the controls' area is theirs (the gaps between the buttons would otherwise reach the lines under
+            // them and seek); it is held back from the lines until the finger is up. This view is under the controls, so it only gets
+            // the touches that missed every button. A tap there (not a drag) switches between the full controls and the minimized ones
+            // (minimizing only while a song plays: paused, they stay). The same tap counts [miniReach] higher, over the pill row, but
+            // there a drag still scrolls the lyrics: only a tap is taken.
+            .pointerInput(panel, listTop, playing) {
                 val blocked = HashSet<PointerId>()
+                val taps = HashMap<PointerId, Offset>()
+                fun toggle() {
+                    if (panel.controlsHidden.value > 0.5f) panel.revealNext = true
+                    else if (playing && panel.panel == NowPlayingPanel.Lyrics) panel.hideNext = true
+                    panel.touchTick++
+                }
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         val edge = (panel.controlsTop - listTop - aboveControls).coerceIn(topFade * 2, size.height.toFloat())
+                        val reachEdge = (edge - miniReach).coerceAtLeast(topFade * 2)
                         for (change in event.changes) {
-                            if (change.changedToDown() && panel.controlsHidden.value < 0.5f && change.position.y > edge) blocked += change.id
+                            if (change.changedToDown()) {
+                                if (change.position.y > edge) { blocked += change.id; taps[change.id] = change.position }
+                                else if (change.position.y > reachEdge) taps[change.id] = change.position
+                            }
+                            // Read before consuming: changedToUp() is false for a consumed change.
+                            val up = change.previousPressed && !change.pressed
+                            val from = taps[change.id]
+                            val tap = from != null && (change.position - from).getDistance() < viewConfiguration.touchSlop
                             if (change.id in blocked) {
                                 change.consume()
-                                if (change.changedToUp() || !change.pressed) blocked -= change.id
+                                if (up && tap) toggle()
+                            } else if (from != null) {
+                                // Over the pill row: let the lines have the touch (a drag scrolls), take only the tap, and not from them.
+                                if (up && tap && !change.isConsumed) { change.consume(); toggle() }
+                                else if (!tap) taps.remove(change.id)
                             }
+                            if (up || !change.pressed) { blocked -= change.id; taps.remove(change.id) }
                         }
                     }
                 }
@@ -450,8 +497,9 @@ internal fun LyricsView(
                 drawContent()
                 // The pill and the button have a blur of the lyrics on them: the sharp ones are cut out under them.
                 if (frosted) {
-                    val keep = 1f - panel.controlsHidden.value
                     for (r in listOfNotNull(panel.pillRect, panel.buttonRect, panel.heartRect)) {
+                        // The pill (the audio info) and the translation button fade away when the controls minimize; the heart stays.
+                        val keep = if (r === panel.heartRect) 1f else ControlsMotion.fade(panel.controlsHidden.value)
                         drawRoundRect(
                             Color.Black.copy(alpha = keep), Offset(r.left, r.top - listTop), androidx.compose.ui.geometry.Size(r.width, r.height),
                             androidx.compose.ui.geometry.CornerRadius(r.height / 2f), blendMode = BlendMode.DstOut,
@@ -460,16 +508,20 @@ internal fun LyricsView(
                 }
                 // Fades out under the header, and above the controls (down to the screen's bottom when they are away).
                 val shownEdge = (panel.controlsTop - listTop - aboveControls).coerceIn(topFade * 2, size.height)
-                val edge = lerp(shownEdge, size.height, panel.controlsHidden.value)
+                val edge = shownEdge
                 val fade = min(bottomFade, edge / 2)
-                drawRect(
-                    Brush.verticalGradient(
-                        0f to Color.Transparent, topFade / size.height to Color.Black,
-                        (edge - fade) / size.height to Color.Black, (edge / size.height).coerceAtMost(1f) to Color.Transparent,
-                        1f to Color.Transparent,
-                    ),
-                    blendMode = BlendMode.DstIn,
-                )
+                // Eased at both ends (smoothstep, steps of 1/FadeSteps): a straight ramp shows a kink where it starts and where it ends.
+                val stops = ArrayList<Pair<Float, Color>>(2 * (FadeSteps + 1) + 1)
+                for (k in 0..FadeSteps) {
+                    val t = k / FadeSteps.toFloat()
+                    stops += (topFade * t / size.height) to Color.Black.copy(alpha = smooth(t))
+                }
+                for (k in 0..FadeSteps) {
+                    val t = k / FadeSteps.toFloat()
+                    stops += ((edge - fade + fade * t) / size.height).coerceAtMost(1f) to Color.Black.copy(alpha = 1f - smooth(t))
+                }
+                stops += 1f to Color.Transparent
+                drawRect(Brush.verticalGradient(*stops.toTypedArray()), blendMode = BlendMode.DstIn)
             },
     ) {
         // The fade above stays where the controls are while the lyrics slide up into it; what is behind the pill and the
@@ -487,7 +539,7 @@ internal fun LyricsView(
                 LyricsEmpty(fileAccess)
             } else {
                 val rows = remember(lyrics) { buildRows(lyrics) }
-                LyricsList(rows, lyrics.synced, progress, playing, positionNow, panel, offsetMs, onSeek)
+                LyricsList(rows, lyrics.synced, progress, playing, wantsToPlay, positionNow, panel, offsetMs, onSeek)
             }
         }
     }
@@ -529,6 +581,7 @@ private fun LyricsList(
     synced: Boolean,
     progress: PlaybackProgress,
     playing: Boolean,
+    wantsToPlay: Boolean,
     positionNow: () -> Long,
     panel: PanelState,
     offsetMs: Int,
@@ -541,13 +594,14 @@ private fun LyricsList(
     val state = remember(rows) { ListState(rows.size, if (synced) focusedRow(rows, litEnds, pos.value) else 0).also { it.synced = synced } }
     FollowDriver(state)
     // The glow of a held word is for a song that plays; the blur of the lines that are not sung, for a list that follows it.
-    val play = animateFloatAsState(if (playing) 1f else 0f, tween(300), label = "play")
+    val play = animateFloatAsState(if (wantsToPlay) 1f else 0f, tween(300), label = "play")
 
     // The row being sung.
     val sung by remember(rows) { derivedStateOf { if (!synced) 0 else focusedRow(rows, litEnds, pos.value) } }
     LaunchedEffect(state) { snapshotFlow { sung }.collect { state.follow(it, animate = panel.q() > 0.98f) } }
 
-    // Looking around: the finger moves the list, and some seconds after it lets go the list returns to the song.
+    // Looking around: the finger moves the list. Left alone for [BrowseIdleMs] (no finger on it, nothing scrolling), it is taken back
+    // to the song when the next line starts. Lyrics without timing have no song position to go back to: they stay where they were left.
     val scroll = rememberScrollableState { delta ->
         val r = state.range()
         val old = state.browse
@@ -555,10 +609,11 @@ private fun LyricsList(
         state.browsing = true
         -(state.browse - old)
     }
-    LaunchedEffect(state.browsing, scroll.isScrollInProgress, panel.touchTick) {
-        if (!state.browsing || scroll.isScrollInProgress) return@LaunchedEffect
-        delay(BrowseResumeMs)
-        resume(state)
+    LaunchedEffect(state.browsing, scroll.isScrollInProgress, state.touching) {
+        state.idle = false
+        if (!synced || !state.browsing || scroll.isScrollInProgress || state.touching) return@LaunchedEffect
+        delay(BrowseIdleMs)
+        state.idle = true
     }
     val blurOn = animateFloatAsState(if (state.browsing || scroll.isScrollInProgress) 0f else 1f, tween(if (state.browsing) 90 else 450), label = "blur-on")
     val seek: (Long) -> Unit = { ms ->
@@ -582,6 +637,15 @@ private fun LyricsList(
         modifier = Modifier
             .fillMaxSize()
             .clipToBounds()
+            // A finger on the list, still or moving (a touch the controls' area has taken is not one).
+            .pointerInput(state) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        state.touching = event.changes.any { it.pressed && !it.isConsumed }
+                    }
+                }
+            }
             .scrollable(scroll, Orientation.Vertical, flingBehavior = ScrollableDefaults.flingBehavior()),
     ) { measurables, constraints ->
         val w = constraints.maxWidth
@@ -655,23 +719,28 @@ private fun LineItem(
         horizontalAlignment = if (line.duet) Alignment.End else Alignment.Start,
     ) {
         // With timed pronunciation the syllables carry it under them (as in Apple Music); otherwise it is a line of its own.
-        val ruby = if (panel.showPronunciation && synced) remember(line, row.end) { rubyOf(line, row.end) } else null
+        // Switching them on and off animates (see [Reveal]); the syllable pronunciations are part of the text's layout, so [LyricText] takes the
+        // opening itself.
+        val rubyList = if (synced) remember(line, row.end) { rubyOf(line, row.end) } else null
+        val pronOpen = animateFloatAsState(if (panel.showPronunciation) 1f else 0f, RevealSpring, label = "pron-open")
         LyricText(
             text = line.text, cues = line.cues, litAmount = litAmount, play = play, pos = pos, lineEnd = row.end,
-            size = MainSize, lineHeight = MainLineHeight, align = align, dim = DimAlpha, litAlpha = 1f, glow = true, ruby = ruby,
+            size = MainSize, lineHeight = MainLineHeight, align = align, dim = DimAlpha, litAlpha = 1f, glow = true,
+            ruby = if (pronOpen.value > 0.001f) rubyList else null, rubySpace = pronOpen.value.coerceIn(0f, 1f), rubyAlpha = pronOpen.value.coerceIn(0f, 1f),
         )
-        if (ruby == null && panel.showPronunciation && !line.pronunciation.isNullOrBlank()) {
+        Reveal(panel.showPronunciation && rubyList == null && !line.pronunciation.isNullOrBlank()) {
             // A line-by-line line (no syllable timing) lights as a whole, its pronunciation too: no sweep.
+            val pronunciation = line.pronunciation.orEmpty()
             val cues = if (line.cues.isEmpty()) emptyList()
-            else line.pronunciationCues.ifEmpty { listOf(LyricWordCue(row.start, row.end, text = line.pronunciation)) }
+            else line.pronunciationCues.ifEmpty { listOf(LyricWordCue(row.start, row.end, text = pronunciation)) }
             LyricText(
-                text = line.pronunciation, cues = if (synced) cues else emptyList(), litAmount = litAmount, play = play, pos = pos, lineEnd = row.end,
+                text = pronunciation, cues = if (synced) cues else emptyList(), litAmount = litAmount, play = play, pos = pos, lineEnd = row.end,
                 size = SubSize, lineHeight = SubLineHeight, align = TextAlign.Start, dim = DimAlpha, litAlpha = 1f, glow = false,
             )
         }
-        if (panel.showTranslation && !line.translation.isNullOrBlank()) {
+        Reveal(panel.showTranslation && !line.translation.isNullOrBlank()) {
             Text(
-                line.translation,
+                line.translation.orEmpty(),
                 Modifier.fillMaxWidth().graphicsLayer { alpha = TranslationAlpha },
                 fontSize = TranslationSize, lineHeight = TranslationLineHeight, fontWeight = FontWeight.SemiBold,
                 color = ink, textAlign = align,
@@ -680,28 +749,67 @@ private fun LineItem(
         val bg = line.background
         if (bg != null && synced) {
             // Only while the line it belongs to is sung: it opens under the line and folds away after.
-            val open = animateFloatAsState(if (lit) 1f else 0f, spring(dampingRatio = 1f, stiffness = 300f), label = "bg-open")
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .clipToBounds()
-                    .layout { measurable, constraints ->
-                        val p = measurable.measure(constraints)
-                        val h = (p.height * open.value).roundToInt()
-                        layout(p.width, h) { p.place(0, 0) }
-                    }
-                    .graphicsLayer { alpha = open.value },
-            ) {
+            Reveal(lit) {
                 val cues = bg.cues.ifEmpty { listOf(LyricWordCue(bg.startMs, bg.endMs ?: row.end, text = bg.text)) }
-                val bgRuby = if (panel.showPronunciation) remember(bg, row.end) { rubyOf(bg, bg.endMs ?: row.end) } else null
+                val bgRubyList = remember(bg, row.end) { rubyOf(bg, bg.endMs ?: row.end) }
                 LyricText(
                     text = bg.text, cues = cues, litAmount = litAmount, play = play, pos = pos, lineEnd = bg.endMs ?: row.end,
                     size = SubSize, lineHeight = SubLineHeight, align = align, dim = BackgroundDim, litAlpha = BackgroundLit, glow = false,
-                    modifier = Modifier.padding(top = 4.dp), ruby = bgRuby, rubySize = BgRubySize, rubyExtra = BgRubyExtra,
+                    modifier = Modifier.padding(top = 4.dp), ruby = if (pronOpen.value > 0.001f) bgRubyList else null,
+                    rubySpace = pronOpen.value.coerceIn(0f, 1f), rubyAlpha = pronOpen.value.coerceIn(0f, 1f), rubySize = BgRubySize, rubyExtra = BgRubyExtra,
                 )
             }
         }
     }
+}
+
+/** How the pronunciations and translations (and the background vocals) open and fold: a critically damped spring, like the pause dots. */
+private val RevealSpring = spring<Float>(dampingRatio = 1f, stiffness = 300f)
+
+/** The ease the fold's soft edge fades along. */
+private val RevealEase = androidx.compose.animation.core.CubicBezierEasing(0.42f, 0f, 0.58f, 1f)
+
+/** How tall the soft lower edge of something that is opening or folding is. */
+private val RevealEdge = 20.dp
+
+/**
+ * Content that opens under the line above it and folds away again. The room follows [shown] with a spring and the content fades
+ * with it. Its lower edge, where it is cut off by the folding, is a soft fade (eased) instead of a hard cut: the straight edge
+ * ran through the letters as a seam. Not composed while gone.
+ */
+@Composable
+private fun Reveal(shown: Boolean, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val open = animateFloatAsState(if (shown) 1f else 0f, RevealSpring, label = "reveal")
+    val present by remember { derivedStateOf { open.value > 0.001f } }
+    if (!present) return
+    Box(
+        modifier
+            .fillMaxWidth()
+            .layout { measurable, constraints ->
+                val p = measurable.measure(constraints)
+                val h = (p.height * open.value.coerceIn(0f, 1f)).roundToInt()
+                layout(p.width, h) { p.place(0, 0) }
+            }
+            .graphicsLayer {
+                alpha = open.value.coerceIn(0f, 1f)
+                compositingStrategy = CompositingStrategy.Offscreen
+                clip = true
+            }
+            .drawWithContent {
+                drawContent()
+                val o = open.value.coerceIn(0f, 1f)
+                if (o < 0.999f && size.height > 0f) {
+                    // Opaque down to the edge, then fading out to nothing at the bottom of the box; the edge is gone once it is open.
+                    val edge = min(RevealEdge.toPx() * (1f - o) * 2f, size.height).coerceAtLeast(1f)
+                    val from = (size.height - edge) / size.height
+                    val stops = Array(9) { k ->
+                        val t = k / 8f
+                        (from + (1f - from) * t) to Color.Black.copy(alpha = 1f - RevealEase.transform(t))
+                    }
+                    drawRect(Brush.verticalGradient(0f to Color.Black, *stops), blendMode = BlendMode.DstIn)
+                }
+            },
+    ) { content() }
 }
 
 /** The dots of a pause: folded away until it is playing, then they light up one by one over its length. */
@@ -955,13 +1063,16 @@ private fun LyricText(
     ruby: List<String>? = null,
     rubySize: TextUnit = RubySize,
     rubyExtra: TextUnit = RubyExtra,
+    /** How much of the pronunciations' room is there (0..1) and how visible they are: they open and fold like [Reveal]. */
+    rubySpace: Float = 1f,
+    rubyAlpha: Float = 1f,
 ) {
     val ink = LocalLyricsInk.current
     val located = remember(text, cues, lineEnd) { locate(text, cues, lineEnd) }
     val rubyOn = ruby != null && located != null && ruby.size == located.size
     val style = TextStyle(
         fontSize = size, fontWeight = FontWeight.Bold, textAlign = align,
-        lineHeight = if (rubyOn) (lineHeight.value + rubyExtra.value).sp else lineHeight,
+        lineHeight = if (rubyOn) (lineHeight.value + rubyExtra.value * rubySpace).sp else lineHeight,
         lineHeightStyle = if (rubyOn) LineHeightStyle(LineHeightStyle.Alignment.Top, LineHeightStyle.Trim.None) else null,
     )
     if (located == null) {
@@ -988,7 +1099,7 @@ private fun LyricText(
     // next and its pronunciation, clamped to the line, drawn over the one before: [breaks] are the cues that then get a line break
     // before them, found after each layout.
     var breaks by remember(joined, joinedAt) { mutableStateOf(0 to emptySet<Int>()) }
-    val spaced = remember(joined, joinedAt, rubyLayouts, style, density, breaks) {
+    val spaced = remember(joined, joinedAt, rubyLayouts, style, density, breaks, rubySpace) {
         if (!rubyOn) SpacedText(AnnotatedString(joined), joined, joinedAt)
         else {
             val plain = measurer.measure(joined, style, softWrap = false)
@@ -1008,7 +1119,7 @@ private fun LyricText(
                 val r = rubyLayouts.getOrNull(i)
                 if (r != null && loc.b < joined.length) {
                     val w = plain.getBoundingBox(loc.b - 1).right - plain.getBoundingBox(loc.a).left
-                    val extra = r.size.width + gap - w
+                    val extra = (r.size.width + gap - w) * rubySpace
                     if (extra > 0.5f) {
                         val id = "g$i"
                         holders += intArrayOf(i, b.length - 1, b.length)
@@ -1056,14 +1167,14 @@ private fun LyricText(
                         val (vl, p) = w.pieces[0]
                         // Flush with the start of its syllable, also on right-aligned duet lines.
                         val x = p.realL.coerceIn(0f, max(0f, g.width - r.size.width))
-                        val at = Offset(x, vl.bottom - rubyExtra.toPx())
-                        if (!lit) drawText(r, ink, topLeft = at, alpha = dim)
+                        val at = Offset(x, vl.bottom - rubyExtra.toPx() * rubySpace)
+                        if (!lit) drawText(r, ink, topLeft = at, alpha = dim * rubyAlpha)
                         else {
                             // Its own sweep, over the time its syllable is sung and over its own width (it can be wider than the
                             // syllable); the brush is in the text's own coordinates.
                             val pr = ((t - w.t0).toFloat() / (w.t1 - w.t0).coerceAtLeast(1L)).coerceIn(0f, 1f)
                             val edge = r.size.width * pr + fade * (EdgeLead + (1f - EdgeLead) * pr) * (if (t > w.t0) 1f else 0f)
-                            drawText(r, sweepBrush(edge, fade, false, r.size.width.toFloat(), ink), topLeft = at, alpha = litAlpha * amount)
+                            drawText(r, sweepBrush(edge, fade, false, r.size.width.toFloat(), ink), topLeft = at, alpha = litAlpha * amount * rubyAlpha)
                         }
                     }
                 }
