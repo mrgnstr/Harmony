@@ -9,11 +9,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.IntOffset
 import com.mrgnstr.harmony.core.designsystem.LocalVisualTier
+import com.mrgnstr.harmony.core.designsystem.motion.Expressive
 import com.mrgnstr.harmony.core.device.VisualTier
 
 /** The springs list rows use to fade in/out and glide to a new place (library filters, the queue). */
-val ItemFadeSpec = spring<Float>(stiffness = Spring.StiffnessMediumLow)
-val ItemPlaceSpec = spring<IntOffset>(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntOffset.VisibilityThreshold)
+val ItemFadeSpec = Expressive.effects<Float>()
+val ItemPlaceSpec = Expressive.spatial<IntOffset>(IntOffset.VisibilityThreshold)
 
 /** Rows fade in/out and glide to their new place (spring) when a filter or sort changes the list. Off on LOW tier. */
 @Composable

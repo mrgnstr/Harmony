@@ -1,5 +1,6 @@
 package com.mrgnstr.harmony.feature.library
 
+import com.mrgnstr.harmony.core.designsystem.motion.Expressive
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -180,7 +181,7 @@ fun LibraryRoute(
                 tabs.forEachIndexed { index, tab ->
                     Tab(
                         selected = pager.currentPage == index,
-                        onClick = { scope.launch { pager.animateScrollToPage(index, animationSpec = Springs.land()) } },
+                        onClick = { scope.launch { pager.animateScrollToPage(index, animationSpec = Expressive.landing(380f)) } },
                         text = {
                             Text(tab.label, Modifier.onGloballyPositioned { labels[index] = it.positionInRoot().x to it.size.width })
                         },

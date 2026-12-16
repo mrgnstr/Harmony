@@ -158,10 +158,17 @@ private class ScreenCorners(val tl: Float, val tr: Float, val br: Float, val bl:
 /**
  * Where the mini player sits when the tab bar is minimized: down on the bar's row, between the bar's circle and the search button.
  * [progress] is how far it has moved down; [drop] is how far down that is, [left] / [right] the room the two buttons take. On the
- * Search tab the bar's pill folds away ([fold] 1) and the mini player takes the whole left side, so [left] is not reserved.
+ * Search tab the bar's pill folds away ([fold] 1) and the mini player takes the whole left side, so [left] is not reserved. On the other
+ * tabs the Search button goes ([rightGone] 1) and it takes the whole right side. The width follows the early curve of the transition
+ * and the way down the late one ([com.mrgnstr.harmony.core.designsystem.motion.Phased]), so it is narrow before it goes down into the
+ * bar's row and never runs over the buttons.
  */
 class MiniDock(
     val progress: () -> Float, val drop: Dp, val left: Dp, val right: Dp, val fold: () -> Float = { 0f },
+    /** 0..1: the Search button has left (minimized on Home or Library), so [right] is not reserved. */
+    val rightGone: () -> Float = { 0f },
+    /** False while the bar was minimized by a hard throw down (the pill is on a path of its own, the sag): no early/late shaping then. */
+    val phased: () -> Boolean = { true },
     /** Whether the pill is narrowed to the inline size (the next button goes); false in a wide layout, where it stays wide. */
     val compact: Boolean = true,
     /** The widest the pill gets, centred in what the bar leaves free (the wide layouts keep it the size it has upright). */
@@ -326,14 +333,18 @@ fun PlayerSheet(
         val fullMargin = (screenW - fullW) / 2f
         // With the tab bar minimized it moves down beside the bar's circle, narrower. (Read here, so the sheet recomposes while it moves.)
         val docked = dock?.progress?.invoke() ?: 0f
-        val dockLeft = dock?.let { with(density) { it.left.toPx() } * (1f - it.fold()) } ?: 0f
-        val dockRight = dock?.let { with(density) { it.right.toPx() } } ?: 0f
+        // Narrower first, lower last: [dockedSize] drives the width, [dockedMove] the way down (the left side frees up late, with the move).
+        val phased = dock?.phased?.invoke() ?: true
+        val dockedSize = com.mrgnstr.harmony.core.designsystem.motion.Phased.size(docked, phased).coerceIn(0f, 1f)
+        val dockedMove = com.mrgnstr.harmony.core.designsystem.motion.Phased.move(docked, phased)
+        val dockLeft = dock?.let { with(density) { it.left.toPx() } * (1f - com.mrgnstr.harmony.core.designsystem.motion.Phased.move(it.fold(), phased).coerceIn(0f, 1f)) } ?: 0f
+        val dockRight = dock?.let { with(density) { it.right.toPx() } * (1f - com.mrgnstr.harmony.core.designsystem.motion.Phased.size(it.rightGone(), phased).coerceIn(0f, 1f)) } ?: 0f
         // How much of the next button is gone (only in the narrow inline size).
-        val nextGone = if (dock?.compact == false) 0f else docked
-        val availableW = fullW - (dockLeft + dockRight) * docked
+        val nextGone = if (dock?.compact == false) 0f else dockedSize
+        val availableW = fullW - (dockLeft + dockRight) * dockedSize
         val miniW = minOf(availableW, dock?.let { with(density) { it.maxWidth.toPx() } } ?: Float.POSITIVE_INFINITY)
-        val margin = fullMargin + dockLeft * docked + (availableW - miniW) / 2f
-        val restingTop = screenH - with(density) { restingBottom.toPx() } + (dock?.let { with(density) { it.drop.toPx() } } ?: 0f) * docked - miniH
+        val margin = fullMargin + dockLeft * dockedSize + (availableW - miniW) / 2f
+        val restingTop = screenH - with(density) { restingBottom.toPx() } + (dock?.let { with(density) { it.drop.toPx() } } ?: 0f) * dockedMove - miniH
         val statusTop = WindowInsets.statusBars.getTop(density).toFloat()
         val navBottom = WindowInsets.navigationBars.getBottom(density).toFloat()
         val miniArt = with(density) { MiniArt.toPx() }

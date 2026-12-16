@@ -67,6 +67,7 @@ import com.mrgnstr.harmony.core.designsystem.blur.FloatingChromeWidth
 import com.mrgnstr.harmony.core.designsystem.icons.AnimatedSymbolIcon
 import com.mrgnstr.harmony.core.designsystem.icons.Symbol
 import com.mrgnstr.harmony.core.designsystem.icons.Symbols
+import com.mrgnstr.harmony.core.designsystem.motion.Phased
 import com.mrgnstr.harmony.core.designsystem.motion.Springs
 import com.mrgnstr.harmony.core.designsystem.motion.pressResponse
 import com.mrgnstr.harmony.core.designsystem.motion.rubberBand
@@ -197,6 +198,8 @@ fun AppBar(
     /** 0..1: on the Search tab the tab pill folds away entirely (the mini player takes its side); the Search button unfolds it. */
     fold: () -> Float = { 0f },
     onSearchAgain: () -> Unit = {},
+    /** False while the bar was minimized by a hard throw down of the player: no early/late shaping of its parts then (see `BarMinimizeState.viaThrow`). */
+    phased: () -> Boolean = { true },
     /** How far Now Playing is open (0..1). Minimized, the bar's two buttons slide out to the sides with it instead of the bar sliding down. */
     sideSlide: () -> Float = { 0f },
     /**
@@ -361,16 +364,20 @@ fun AppBar(
             } else Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                 val m = minimize()
                 val f = fold()
-                TabPill(
-                    blur = blur,
-                    indicator = Modifier.indicator(pos, lift, geo, indicatorColor) { (1f - 3f * minimizeNow()).coerceIn(0f, 1f) },
-                    selected = current,
-                    weight = weight,
-                    onSelect = { if (minimizeNow() > 0.5f) expand() else select(it) },
-                    geo = geo,
-                    collapse = maxOf(m, f),
-                    modifier = Modifier
-                        .width(with(density) { androidx.compose.ui.util.lerp(androidx.compose.ui.util.lerp(geo.pill, geo.button, m), 0f, f).toDp() })
+                // The pill turns into its circle early (the mini player has to find it small before it comes down into the row). On the Search
+                // tab the circle then goes on to shrink away round (it used to keep narrowing, and ended up an upright slab) and fade, while the
+                // mini player takes its place later; on Home and Library the Search button goes the same way and the mini player takes its side.
+                val ph = phased()
+                val collapseT = Phased.size(maxOf(m, f), ph).coerceIn(0f, 1f)
+                // Folding (Search tab): the circle shrinks away round, from the second third of the way on.
+                val vanish = Phased.size(((f - 0.3f) / 0.7f).coerceIn(0f, 1f), ph).coerceIn(0f, 1f)
+                val pillW = androidx.compose.ui.util.lerp(geo.pill, geo.button, collapseT)
+                // The shrinking is in the surfaces' own size, not a scale or an alpha on a layer above them: the blur (Haze) takes its place and
+                // size from the layout, and under a scaled or faded layer it blurred another place (seen on the Search tab after a fold).
+                Box(
+                    Modifier
+                        .width(with(density) { pillW.toDp() })
+                        .height(AppBarHeight)
                         // The circle leaves to the left as Now Playing opens.
                         .graphicsLayer {
                             val d = minimizeNow()
@@ -378,21 +385,45 @@ fun AppBar(
                         }
                         // Anywhere on the minimized circle brings the bar back.
                         .then(if (m > 0.5f) Modifier.clickable(remember { MutableInteractionSource() }, indication = null) { expand() } else Modifier),
-                )
+                    contentAlignment = Alignment.Center,
+                ) {
+                    TabPill(
+                        blur = blur,
+                        indicator = Modifier.indicator(pos, lift, geo, indicatorColor) { (1f - 3f * minimizeNow()).coerceIn(0f, 1f) },
+                        selected = current,
+                        weight = weight,
+                        onSelect = { if (minimizeNow() > 0.5f) expand() else select(it) },
+                        geo = geo,
+                        collapse = collapseT,
+                        modifier = Modifier.width(with(density) { androidx.compose.ui.util.lerp(pillW, 0f, vanish).toDp() }),
+                        height = AppBarHeight * (1f - vanish),
+                        contentAlpha = (1f - 2f * vanish).coerceIn(0f, 1f),
+                    )
+                }
                 Spacer(Modifier.weight(1f).widthIn(min = BarGap))
-                SearchButton(
-                    selected = current == Tab.Search,
-                    fill = { fill.value },
-                    pop = { pop.value },
-                    fillColor = indicatorColor,
-                    onClick = { if (current == Tab.Search) searchAgain() else select(Tab.Search) },
-                    blur = blur,
-                    // ... and the Search button to the right.
-                    modifier = Modifier.graphicsLayer {
-                        val d = maxOf(minimizeNow(), foldNow())
-                        translationX = sideSlideNow() * d * (rootWidth - (barLeft + geo.pill + geo.gap))
-                    },
-                )
+                // ... and the Search button to the right. Minimized on Home or Library it is not there at all: it shrinks away round (in its own
+                // size, as above) and the mini player takes its side. Its place in the row stays.
+                val searchGone = Phased.size(m, ph).coerceIn(0f, 1f)
+                Box(
+                    Modifier
+                        .size(AppBarHeight)
+                        .graphicsLayer {
+                            val d = maxOf(minimizeNow(), foldNow())
+                            translationX = sideSlideNow() * d * (rootWidth - (barLeft + geo.pill + geo.gap))
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    SearchButton(
+                        selected = current == Tab.Search,
+                        fill = { fill.value },
+                        pop = { pop.value },
+                        fillColor = indicatorColor,
+                        onClick = { if (minimizeNow() > 0.5f) return@SearchButton; if (current == Tab.Search) searchAgain() else select(Tab.Search) },
+                        blur = blur,
+                        diameter = AppBarHeight * (1f - searchGone),
+                        contentAlpha = (1f - 2f * searchGone).coerceIn(0f, 1f),
+                    )
+                }
             }
         }
     }
@@ -432,9 +463,12 @@ private fun TabPill(
     modifier: Modifier,
     vertical: Boolean = false,
     iconSize: Dp = 24.dp,
+    /** The pill's height (smaller while the circle shrinks away) and how visible what is in it is then. */
+    height: Dp = AppBarHeight,
+    contentAlpha: Float = 1f,
 ) {
     val density = LocalDensity.current
-    ChromeSurface(blur, CircleShape, if (vertical) modifier else modifier.height(AppBarHeight)) {
+    ChromeSurface(blur, CircleShape, if (vertical) modifier else modifier.height(height)) {
         if (vertical) {
             Box(Modifier.fillMaxSize().then(indicator)) {
                 Column(Modifier.fillMaxSize()) {
@@ -465,13 +499,14 @@ private fun TabPill(
                         selectedness = { weight(i) },
                         selected = tab == selected,
                         onClick = { onSelect(tab) },
-                        labelAlpha = 1f - collapse,
+                        labelAlpha = (1f - collapse) * contentAlpha,
                         modifier = Modifier.weight(1f).fillMaxHeight().graphicsLayer {
                             if (tab == selected) {
                                 translationX = collapse * (geo.button / 2f - geo.centers[i])
                                 translationY = collapse * 8.dp.toPx()
+                                alpha = contentAlpha
                             } else {
-                                alpha = 1f - collapse
+                                alpha = (1f - collapse) * contentAlpha
                                 scaleX = 1f - 0.3f * collapse
                                 scaleY = scaleX
                             }
@@ -515,6 +550,7 @@ private fun SearchButton(
     blur: ChromeBlurState?,
     modifier: Modifier = Modifier,
     diameter: Dp = AppBarHeight,
+    contentAlpha: Float = 1f,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val tint = androidx.compose.ui.graphics.lerp(
@@ -541,7 +577,9 @@ private fun SearchButton(
                 .clickable(interaction, indication = null, onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
-            AnimatedSymbolIcon(Symbols.Search, Tab.Search.label, filled = selected, tint = tint, size = 28.dp + (diameter - AppBarHeight).coerceAtLeast(0.dp) * 0.25f, weight = if (selected) 600 else 400)
+            Box(Modifier.graphicsLayer { alpha = contentAlpha }) {
+                AnimatedSymbolIcon(Symbols.Search, Tab.Search.label, filled = selected, tint = tint, size = 28.dp + (diameter - AppBarHeight).coerceAtLeast(0.dp) * 0.25f, weight = if (selected) 600 else 400)
+            }
         }
     }
 }

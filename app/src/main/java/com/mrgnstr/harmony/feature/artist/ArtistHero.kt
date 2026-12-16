@@ -1,6 +1,7 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
 package com.mrgnstr.harmony.feature.artist
 
+import com.mrgnstr.harmony.core.designsystem.motion.Expressive
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.TextStyle
@@ -230,8 +231,8 @@ internal fun rememberHeroInk(state: ArtistUiState): HeroInk {
         if (contrast(tinted, backdrop) >= 4.5f) tinted else if (darkInk) HeroInkDark else Color.White
     }
     val lightImage = if (logo != null) !themeDark && contrast(Color.Black, logo) < contrast(Color.White, logo) else darkInk
-    val color by animateColorAsState(target, label = "hero-ink")
-    val shadow by animateColorAsState((if (lightImage) Color(0xFF6B7280) else Color.Black).copy(alpha = 0.3f), label = "hero-shadow")
+    val color by animateColorAsState(target, Expressive.effects(), label = "hero-ink")
+    val shadow by animateColorAsState((if (lightImage) Color(0xFF6B7280) else Color.Black).copy(alpha = 0.3f), Expressive.effects(), label = "hero-shadow")
     return HeroInk(color, shadow)
 }
 

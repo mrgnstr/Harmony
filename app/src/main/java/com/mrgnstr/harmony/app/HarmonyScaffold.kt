@@ -49,6 +49,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mrgnstr.harmony.feature.nowplaying.MiniDock
 import com.mrgnstr.harmony.feature.nowplaying.MiniPlayerGap
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import com.mrgnstr.harmony.core.designsystem.motion.Expressive
 import com.mrgnstr.harmony.core.designsystem.motion.Springs
 import com.mrgnstr.harmony.feature.nowplaying.MiniPlayerHeight
 import com.mrgnstr.harmony.feature.nowplaying.NowPlayingViewModel
@@ -89,6 +90,7 @@ import androidx.navigationevent.NavigationEventTransitionState
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import androidx.navigationevent.compose.rememberNavigationEventDispatcherOwner
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import com.mrgnstr.harmony.core.designsystem.LocalBottomBarInset
 import com.mrgnstr.harmony.core.designsystem.LocalOpenAlbum
 import com.mrgnstr.harmony.core.designsystem.LocalOpenArtist
@@ -275,7 +277,7 @@ private fun Shell(nav: TabNavigator, openPlayer: Int, schemes: SchemeFactory, da
     LaunchedEffect(nav.current) {
         val target = nav.current.ordinal.toFloat()
         if (tier.value == VisualTier.LOW) position.animateTo(target, tween(180, easing = FastOutSlowInEasing))
-        else position.animateTo(target, spring(dampingRatio = 1f, stiffness = Spring.StiffnessMediumLow))
+        else position.animateTo(target, Expressive.landing(380f))
     }
     // The tab bar minimizes to the selected tab's circle while the pages scroll down (iOS 26), and the mini player moves in beside it.
     val minimize = rememberBarMinimize()
@@ -289,12 +291,19 @@ private fun Shell(nav: TabNavigator, openPlayer: Int, schemes: SchemeFactory, da
     }
     val barMinimize = remember { Animatable(0f) }
     val minimized = minimize.minimized && nav.current != Tab.Search
-    LaunchedEffect(minimized) { barMinimize.animateTo(if (minimized) 1f else 0f, Springs.land(stiffness = 450f, visibilityThreshold = 0.001f)) }
+    LaunchedEffect(minimized) { barMinimize.animateTo(if (minimized) 1f else 0f, Expressive.settling(0.001f)) }
     // The same scrolling minimizes the bar on the Search tab, but there the pill folds away entirely and the mini player takes its
     // side; the Search button (like scrolling back up) brings it back.
     val foldTarget = minimize.minimized && nav.current == Tab.Search
     val barFold = remember { Animatable(0f) }
-    LaunchedEffect(foldTarget) { barFold.animateTo(if (foldTarget) 1f else 0f, Springs.land(stiffness = 450f, visibilityThreshold = 0.001f)) }
+    LaunchedEffect(foldTarget) { barFold.animateTo(if (foldTarget) 1f else 0f, Expressive.settling(0.001f)) }
+    // The throw-down's way of docking stays until the bar is whole again (so expanding plays back the way it went).
+    LaunchedEffect(minimized, foldTarget) {
+        if (!minimize.minimized) {
+            androidx.compose.runtime.snapshotFlow { barMinimize.value + barFold.value }.first { it < 0.01f }
+            minimize.viaThrow = false
+        }
+    }
     // A new tab or page starts with the full bar.
     LaunchedEffect(nav.current, nav.stackOf(nav.current).lastOrNull()) { minimize.expand() }
     // The notification was tapped: open Now Playing.
@@ -483,6 +492,7 @@ private fun Shell(nav: TabNavigator, openPlayer: Int, schemes: SchemeFactory, da
                                 minimize = { barMinimize.value },
                                 onExpand = minimize::expand,
                                 fold = { barFold.value },
+                                phased = { !minimize.viaThrow },
                                 onSearchAgain = minimize::expand,
                                 sideSlide = { sheet.progress.value.coerceIn(0f, 1f) },
                                 vertical = vertical,
@@ -523,7 +533,7 @@ private fun Shell(nav: TabNavigator, openPlayer: Int, schemes: SchemeFactory, da
                                         // The pill is as wide as it is when the device is upright: its shorter side, less the margins.
                                         maxWidth = androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp.dp - FloatingChromeMargin * 2,
                                     )
-                                } else MiniDock({ maxOf(barMinimize.value, barFold.value) }, drop = MiniPlayerGap + AppBarHeight, left = AppBarHeight + BarGap, right = AppBarHeight + BarGap, fold = { barFold.value }),
+                                } else MiniDock({ maxOf(barMinimize.value, barFold.value) }, drop = MiniPlayerGap + AppBarHeight, left = AppBarHeight + BarGap, right = AppBarHeight + BarGap, fold = { barFold.value }, rightGone = { barMinimize.value }, phased = { !minimize.viaThrow }),
                             )
                         }
                     }
@@ -568,8 +578,8 @@ private fun EntryTheme(key: TabDestination, schemes: SchemeFactory, dark: Boolea
 }
 
 // In-tab pages: Material's shared X axis (a short slide and a fade), on springs that settle without bounce.
-private val PageSlide = spring(dampingRatio = 1f, stiffness = 500f, visibilityThreshold = IntOffset.VisibilityThreshold)
-private val PageFade = spring<Float>(dampingRatio = 1f, stiffness = 700f)
+private val PageSlide = Expressive.landing<IntOffset>(380f, IntOffset.VisibilityThreshold)
+private val PageFade = Expressive.effects<Float>()
 
 /** Album pages receive their cover from a tile, so they do not slide: the page fades in over the old one while the cover flies into place. */
 private const val CoverPageMetadata = "harmony.coverPage"

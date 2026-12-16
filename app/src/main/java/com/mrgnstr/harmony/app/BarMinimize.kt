@@ -23,6 +23,13 @@ class BarMinimizeState(private val collapseAt: Float, private val expandAt: Floa
         private set
     private var travel = 0f
 
+    /**
+     * The bar was minimized by a hard throw down of the player (the pill sagging into it), not by scrolling. The pill is then already moving
+     * on a path of its own (the sag), so the bar and the mini player dock without the early/late shaping ([com.mrgnstr.harmony.core.designsystem.motion.Phased]),
+     * as they did before it existed. Cleared by the scaffold once the bar is whole again.
+     */
+    var viaThrow by mutableStateOf(false)
+
     /** Off while no song is loaded: the bar never minimizes without a mini player to move in beside it. */
     var enabled by mutableStateOf(true)
 
@@ -34,7 +41,7 @@ class BarMinimizeState(private val collapseAt: Float, private val expandAt: Floa
                 // A change of direction starts the count again.
                 if (dy * travel < 0f) travel = 0f
                 travel += dy
-                if (travel < -collapseAt) minimized = true else if (travel > expandAt) minimized = false
+                if (travel < -collapseAt) { minimized = true; viaThrow = false } else if (travel > expandAt) minimized = false
             }
             // Dragged down with nothing left to scroll: the top of the page.
             if (available.y > 0f) expand()
@@ -45,6 +52,7 @@ class BarMinimizeState(private val collapseAt: Float, private val expandAt: Floa
     fun collapse() {
         if (!enabled) return
         minimized = true
+        viaThrow = true
         travel = 0f
     }
 

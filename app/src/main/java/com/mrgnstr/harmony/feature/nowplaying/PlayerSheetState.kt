@@ -17,6 +17,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.mrgnstr.harmony.core.designsystem.LocalVisualTier
+import com.mrgnstr.harmony.core.designsystem.motion.Expressive
 import com.mrgnstr.harmony.core.designsystem.motion.Springs
 import com.mrgnstr.harmony.core.device.VisualTier
 import kotlin.math.tanh
@@ -102,8 +103,8 @@ class PlayerSheetState internal constructor(
         swipingAway = false
     }
 
-    fun expand() { if (!swipingAway) scope.launch { progress.animateTo(1f, SheetSpring) } }
-    fun collapse() { scope.launch { progress.animateTo(0f, SheetSpring) } }
+    fun expand() { if (!swipingAway) scope.launch { progress.animateTo(1f, OpenSpring) } }
+    fun collapse() { scope.launch { progress.animateTo(0f, CloseSpring) } }
 
     /** Follows the finger; [travelPx] is the distance between the resting mini player and the top of the screen. */
     suspend fun dragBy(deltaYPx: Float, travelPx: Float) {
@@ -121,7 +122,7 @@ class PlayerSheetState internal constructor(
         val v = if (travelPx > 0f) -velocityYPx / travelPx else 0f
         scope.launch {
             if (lowTier) progress.animateTo(target, androidx.compose.animation.core.tween(200))
-            else progress.animateTo(target, SheetSpring, initialVelocity = v)
+            else progress.animateTo(target, if (target >= 1f) OpenSpring else CloseSpring, initialVelocity = v)
         }
     }
 
@@ -132,8 +133,13 @@ class PlayerSheetState internal constructor(
         const val ThrowReachS = 0.05f
         /** The most the pill's drawn sag reaches below rest, as a share of the travel to the top. */
         const val SagLimit = 0.1f
-        /** One spring for opening, closing and every release: a hint of give at the end, and it carries the finger's speed. */
-        val SheetSpring = spring<Float>(dampingRatio = 0.9f, stiffness = 320f, visibilityThreshold = 0.0004f)
+        /**
+         * Opening, closing and every release carry the finger's speed. Opening ends against the top of the screen (progress is capped at 1, so a
+         * bounce there would only be cut off): critically damped at [Expressive.settling]'s stiffness. Closing is free to give (the pill sags below
+         * its place, see [visual]): [Expressive.settling] itself.
+         */
+        val OpenSpring = Expressive.landing<Float>(270f, 0.0004f)
+        val CloseSpring = Expressive.settling<Float>(0.0004f)
     }
 }
 

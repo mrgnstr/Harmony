@@ -5,6 +5,7 @@
 
 package com.mrgnstr.harmony.feature.search
 
+import com.mrgnstr.harmony.core.designsystem.motion.Expressive
 import com.mrgnstr.harmony.core.playback.QueueSourceKind
 import com.mrgnstr.harmony.core.designsystem.PageTopGap
 import androidx.compose.animation.AnimatedVisibility
@@ -663,7 +664,7 @@ private fun SearchFieldBar(
 ) {
     val expansion by animateFloatAsState(
         targetValue = if (active) 1f else 0f,
-        animationSpec = Springs.land(visibilityThreshold = 0.005f),
+        animationSpec = Expressive.landing(380f, 0.005f),
         label = "searchFieldExpansion",
     )
     BoxWithConstraints(

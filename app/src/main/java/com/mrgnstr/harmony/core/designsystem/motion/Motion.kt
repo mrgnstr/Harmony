@@ -23,6 +23,54 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
+ * The Material 3 Expressive motion scheme's springs (the theme's `MotionScheme.expressive()`), for the places that cannot read the theme
+ * (a plain object, a coroutine). Moving, resizing and reshaping things use the SPATIAL ones (a little bounce); fades, colours and blurs
+ * the EFFECTS ones (none). Every transition that changes a layout uses [spatial], so the bar, the controls and the sheets move alike.
+ */
+object Expressive {
+    fun <T> spatial(visibilityThreshold: T? = null): SpringSpec<T> = spring(0.8f, 380f, visibilityThreshold)
+    fun <T> fastSpatial(visibilityThreshold: T? = null): SpringSpec<T> = spring(0.6f, 800f, visibilityThreshold)
+    fun <T> slowSpatial(visibilityThreshold: T? = null): SpringSpec<T> = spring(0.8f, 200f, visibilityThreshold)
+
+    /**
+     * Between [spatial] (380) and [slowSpatial] (200): the default felt a little too quick for the big layout changes (the tab bar's minimize,
+     * the lyrics controls'), with the same bounce. The one to tune for both.
+     */
+    fun <T> settling(visibilityThreshold: T? = null): SpringSpec<T> = spring(0.8f, 270f, visibilityThreshold)
+    fun <T> effects(visibilityThreshold: T? = null): SpringSpec<T> = spring(1f, 1600f, visibilityThreshold)
+
+    /**
+     * No bounce, at the speed of the spatial springs ([stiffness], [settling]'s 270 for the big ones): for a move that ends against something
+     * that cannot give (the top of the screen, the end of a pager, a progress that is clamped, a size that must not go negative): there a
+     * bounce could not be shown, only cut off.
+     */
+    fun <T> landing(stiffness: Float = 270f, visibilityThreshold: T? = null): SpringSpec<T> = spring(1f, stiffness, visibilityThreshold)
+}
+
+/**
+ * One transition value (0 = before, 1 = after, from a spring, so it may pass them a little) shaped for the part that moves, so the
+ * parts do not all travel in a straight line together and do not run into each other: [size] is done early (a thing that has to be
+ * small before another arrives), [move] last (a thing that travels through the room the first one gave up), [glide] a plain ease,
+ * [fade] gone by 45% of the way. The overshoot is carried past 0..1 (linearly) so a bounce survives the shaping; clamp it where a
+ * size or an alpha would break.
+ */
+object Phased {
+    private val Out = androidx.compose.animation.core.CubicBezierEasing(0f, 0f, 0.2f, 1f)
+    private val In = androidx.compose.animation.core.CubicBezierEasing(0.4f, 0f, 1f, 1f)
+
+    private fun shaped(e: androidx.compose.animation.core.Easing, h: Float): Float {
+        val c = h.coerceIn(0f, 1f)
+        return e.transform(c) + (h - c)
+    }
+
+    /** [phased] false = no shaping (the transition value as it is): for a transition that something else is already driving along a path of its own. */
+    fun size(h: Float, phased: Boolean = true): Float = if (phased) shaped(Out, h) else h
+    fun move(h: Float, phased: Boolean = true): Float = if (phased) shaped(In, h) else h
+    fun glide(h: Float): Float = shaped(androidx.compose.animation.core.FastOutSlowInEasing, h)
+    fun fade(h: Float): Float = 1f - androidx.compose.animation.core.FastOutSlowInEasing.transform((h / 0.45f).coerceIn(0f, 1f))
+}
+
+/**
  * The app's springs. Bounce is chosen per motion: things that *land* (pages, sheets, indicators coming to rest) settle
  * without overshoot; things that are *thrown* or *pressed* may overshoot a little. Start every settle with the gesture's
  * velocity (`Animatable.animateTo(target, spec, initialVelocity = v)`), so a fling carries into the animation.

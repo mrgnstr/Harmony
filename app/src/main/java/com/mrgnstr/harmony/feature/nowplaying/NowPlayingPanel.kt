@@ -79,33 +79,26 @@ internal val PanelHeaderGap = PanelSide / 2
 
 /**
  * How the full controls turn into the minimized ones and back, as one number ([PanelState.controlsHidden], 0 = full, 1 = minimized) that
- * a spring drives (a little bounce, as the expressive motion scheme's spatial springs have) and each part shapes its own way, so they
+ * a spring drives (the expressive scheme's spatial spring, [Expressive.settling]: the tab bar uses the same one) and each part shapes its own way, so they
  * do not all move in a straight line together. The seek bar narrows early (ease out) and goes down late (ease in), so it has become
  * narrow before it meets the play button's row; the play button's sideways move and shrink are early too, its rise is a plain ease.
  * What goes away is carried down with the seek bar and is gone before the others arrive. The shaped values go past 0..1 a little
  * where the spring does (the bounce): clamp them where that would break something (a width).
  */
 internal object ControlsMotion {
-    val Spring = spring<Float>(dampingRatio = 0.78f, stiffness = 380f, visibilityThreshold = 0.001f)
-    private val Out = androidx.compose.animation.core.CubicBezierEasing(0f, 0f, 0.2f, 1f)
-    private val In = androidx.compose.animation.core.CubicBezierEasing(0.4f, 0f, 1f, 1f)
-
-    private fun shaped(e: androidx.compose.animation.core.Easing, h: Float): Float {
-        val c = h.coerceIn(0f, 1f)
-        return e.transform(c) + (h - c)
-    }
+    val Spring = com.mrgnstr.harmony.core.designsystem.motion.Expressive.settling<Float>(0.001f)
 
     /** Width and sideways moves: done early. */
-    fun size(h: Float): Float = shaped(Out, h)
+    fun size(h: Float): Float = com.mrgnstr.harmony.core.designsystem.motion.Phased.size(h)
 
     /** The seek bar's way down, and what goes with it: done last. */
-    fun move(h: Float): Float = shaped(In, h)
+    fun move(h: Float): Float = com.mrgnstr.harmony.core.designsystem.motion.Phased.move(h)
 
     /** The play button's rise. */
-    fun glide(h: Float): Float = shaped(androidx.compose.animation.core.FastOutSlowInEasing, h)
+    fun glide(h: Float): Float = com.mrgnstr.harmony.core.designsystem.motion.Phased.glide(h)
 
     /** What goes away: opaque at 0, gone by 45% of the way. */
-    fun fade(h: Float): Float = 1f - androidx.compose.animation.core.FastOutSlowInEasing.transform((h / 0.45f).coerceIn(0f, 1f))
+    fun fade(h: Float): Float = com.mrgnstr.harmony.core.designsystem.motion.Phased.fade(h)
 }
 
 /** How long the controls stay after the last touch while a song plays in a panel. */
@@ -192,7 +185,7 @@ class PanelState internal constructor(initial: NowPlayingPanel) {
     }
 
     private companion object {
-        val PanelSpring = Springs.land<Float>(stiffness = 260f, visibilityThreshold = 0.001f)
+        val PanelSpring = com.mrgnstr.harmony.core.designsystem.motion.Expressive.landing<Float>(270f, 0.001f)
     }
 }
 
