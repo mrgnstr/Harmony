@@ -108,6 +108,8 @@ import com.mrgnstr.harmony.core.model.DownloadQuality
 import com.mrgnstr.harmony.core.model.StreamQuality
 import com.mrgnstr.harmony.core.model.ThemeMode
 import com.mrgnstr.harmony.core.database.TempoCoverage
+import com.mrgnstr.harmony.core.backup.BackupManager
+import com.mrgnstr.harmony.core.backup.BackupReport
 import com.mrgnstr.harmony.core.tempo.TempoIndexService
 import com.mrgnstr.harmony.core.tempo.TempoIndexer
 import com.mrgnstr.harmony.core.tempo.TempoRepository
@@ -133,7 +135,38 @@ class SettingsViewModel @Inject constructor(
     private val scanner: MediaStoreScanner,
     val tempoIndexer: TempoIndexer,
     tempoRepository: TempoRepository,
+    private val backup: BackupManager,
 ) : ViewModel() {
+    /** Backup & Transfer: a message while it runs and when it is done (null = idle, no message). */
+    val backupStatus = kotlinx.coroutines.flow.MutableStateFlow<BackupStatus>(BackupStatus.Idle)
+
+    fun exportBackup(uri: android.net.Uri) = runBackup("Exporting…") { backup.export(uri).let { "Exported " + describe(it) } }
+    fun importBackup(uri: android.net.Uri) = runBackup("Importing…") { backup.import(uri).let { "Restored " + describe(it) + importNotes(it) } }
+
+    private fun runBackup(working: String, block: suspend () -> String) {
+        if (backupStatus.value is BackupStatus.Working) return
+        backupStatus.value = BackupStatus.Working(working)
+        viewModelScope.launch {
+            backupStatus.value = try {
+                BackupStatus.Done(block())
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                BackupStatus.Done(e.message?.takeIf { e is IllegalArgumentException } ?: "That did not work: ${e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun describe(r: BackupReport) = listOf(
+        "${r.favouriteSongs} favourite songs", "${r.favouriteAlbums} albums", "${r.favouriteArtists} artists",
+        "${r.playlists} playlists", "${r.tempos} tempo maps", "${r.playCounts} play counts", "${r.settings} settings", "${r.images} artist images",
+    ).joinToString(", ")
+
+    private fun importNotes(r: BackupReport) = buildString {
+        if (r.skippedPlaylists > 0) append(". ${r.skippedPlaylists} playlists with a name you already have were left alone")
+        if (r.missing > 0) append(". ${r.missing} items belong to songs not in this library (scan it first if it is still loading)")
+    }
+
     /** Whether the stored settings have been read: until then every flow below holds its default, which pages must not show. */
     val ready: StateFlow<Boolean> = settings.themeMode.map { true }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
@@ -275,4 +308,10 @@ class SettingsViewModel @Inject constructor(
     fun createRadioStation(name: String, url: String, homepage: String?) {
         viewModelScope.launch { navidrome.createRadioStation(name, url, homepage) }
     }
+}
+
+sealed interface BackupStatus {
+    data object Idle : BackupStatus
+    data class Working(val text: String) : BackupStatus
+    data class Done(val text: String) : BackupStatus
 }

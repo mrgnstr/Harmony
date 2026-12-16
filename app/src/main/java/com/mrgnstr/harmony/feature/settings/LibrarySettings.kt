@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -84,6 +85,7 @@ internal fun LibrarySettings(viewModel: SettingsViewModel, onBack: () -> Unit) {
         settingsGroup("tempo", "Tempo & Beats") {
             row { TempoAnalysisCard(viewModel) }
         }
+        settingsGroup("backup", "Backup & Transfer") { row { BackupCard(viewModel) } }
         settingsGroup("info", "Artist & Album Info") {
             row {
                 SwitchSettingRow(
@@ -283,5 +285,50 @@ internal fun DebugSettings(onOpenGallery: () -> Unit, onBack: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+/** Export everything made in the app to one file, or restore from one (a new phone, a reinstall). */
+@Composable
+private fun BackupCard(viewModel: SettingsViewModel) {
+    val status by viewModel.backupStatus.collectAsStateWithLifecycle()
+    var confirmImport by remember { mutableStateOf<android.net.Uri?>(null) }
+    val export = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri -> if (uri != null) viewModel.exportBackup(uri) }
+    val import = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+    ) { uri -> if (uri != null) confirmImport = uri }
+    val busy = status is BackupStatus.Working
+    Column {
+        ActionSettingRow(
+            title = "Export Backup",
+            subtitle = "Favourites, playlists, play counts, tempo and beat maps, artist images and settings. Not logins or downloads",
+            enabled = !busy,
+            onClick = {
+                val stamp = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+                export.launch("harmony-$stamp.harmonybackup")
+            },
+        )
+        ActionSettingRow(
+            title = "Restore Backup",
+            subtitle = "Adds to what is here. Do it after the library has finished scanning",
+            enabled = !busy,
+            onClick = { import.launch(arrayOf("*/*")) },
+        )
+        when (val s = status) {
+            is BackupStatus.Working -> Text(s.text, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
+            is BackupStatus.Done -> Text(s.text, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            BackupStatus.Idle -> {}
+        }
+    }
+    confirmImport?.let { uri ->
+        AlertDialog(
+            onDismissRequest = { confirmImport = null },
+            title = { Text("Restore this backup?") },
+            text = { Text("Favourites, playlists, play counts and tempo maps are added to yours. Your settings are replaced by the backup's.") },
+            confirmButton = { TextButton(onClick = { confirmImport = null; viewModel.importBackup(uri) }) { Text("Restore") } },
+            dismissButton = { TextButton(onClick = { confirmImport = null }) { Text("Cancel") } },
+        )
     }
 }

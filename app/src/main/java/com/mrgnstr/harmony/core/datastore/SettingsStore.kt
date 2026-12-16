@@ -24,6 +24,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.settingsDataStore by preferencesDataStore(name = "settings")
@@ -355,4 +356,39 @@ class SettingsStore @Inject constructor(@ApplicationContext private val context:
     suspend fun setLastFmApiKey(key: String) {
         context.settingsDataStore.edit { it[lastFmApiKeyKey] = key.trim() }
     }
+
+    /** Every stored setting as (name, type, value) for a backup; see [restoreAll]. */
+    suspend fun dumpAll(): List<Triple<String, String, Any>> = context.settingsDataStore.data.first().asMap()
+        .filterKeys { it.name !in notBackedUp }
+        .mapNotNull { (key, value) ->
+            val type = when (value) {
+                is Boolean -> "b"; is Int -> "i"; is Long -> "l"; is Float -> "f"; is String -> "s"; is Set<*> -> "ss"; else -> return@mapNotNull null
+            }
+            Triple(key.name, type, value)
+        }
+
+    /** Writes settings from a backup over the current ones. @return how many were applied. */
+    suspend fun restoreAll(items: List<Triple<String, String, Any>>): Int {
+        var n = 0
+        context.settingsDataStore.edit { prefs ->
+            for ((name, type, v) in items) {
+                if (name in notBackedUp) continue
+                @Suppress("UNCHECKED_CAST")
+                when (type) {
+                    "b" -> prefs[booleanPreferencesKey(name)] = v as Boolean
+                    "i" -> prefs[intPreferencesKey(name)] = v as Int
+                    "l" -> prefs[longPreferencesKey(name)] = v as Long
+                    "f" -> prefs[floatPreferencesKey(name)] = v as Float
+                    "s" -> prefs[stringPreferencesKey(name)] = v as String
+                    "ss" -> prefs[stringSetPreferencesKey(name)] = v as Set<String>
+                    else -> continue
+                }
+                n++
+            }
+        }
+        return n
+    }
+
+    // The source mode refers to a server login, which a backup does not carry.
+    private val notBackedUp = setOf("library_source_mode")
 }

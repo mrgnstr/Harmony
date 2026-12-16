@@ -19,6 +19,9 @@ class PlaylistCoverStore @Inject constructor(@ApplicationContext private val con
         if (saveSquareJpeg(context, uri, file)) file.absolutePath else null
     }
 
+    /** A fresh file in the covers folder, for a restored cover. */
+    fun newFile(): File = File(dir, "cover-${System.nanoTime()}.jpg")
+
     fun delete(path: String?) {
         if (path != null) File(path).delete()
     }

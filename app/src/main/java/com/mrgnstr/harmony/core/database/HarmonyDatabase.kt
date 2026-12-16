@@ -52,6 +52,7 @@ abstract class HarmonyDatabase : RoomDatabase() {
     abstract fun favouritesDao(): FavouritesDao
     abstract fun navidromeDao(): NavidromeDao
     abstract fun tempoDao(): TempoDao
+    abstract fun backupDao(): BackupDao
 }
 
 @Module
@@ -94,6 +95,9 @@ object DatabaseModule {
 
     @Provides
     fun tempoDao(db: HarmonyDatabase): TempoDao = db.tempoDao()
+
+    @Provides
+    fun backupDao(db: HarmonyDatabase): BackupDao = db.backupDao()
 }
 
 /** v2: per-album artwork colours. */

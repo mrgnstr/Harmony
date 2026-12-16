@@ -48,6 +48,16 @@ class ArtistImageStore @Inject constructor(@ApplicationContext private val conte
         return if (bounds.outWidth > 0) bounds.outHeight / bounds.outWidth.toFloat() else 1f
     }
 
+    /** Where backup files go and come from: the photo and logo folders. */
+    val photoDir: File get() = dir
+    val logosDir: File get() = logoDir
+
+    /** Picks up files put into the folders from outside (a restored backup). */
+    suspend fun reload() = withContext(Dispatchers.IO) {
+        _images.value = scan()
+        _logos.value = scanLogos()
+    }
+
     /** @return false if the image could not be read. */
     suspend fun set(name: String, uri: String): Boolean = withContext(Dispatchers.IO) {
         val key = keyOf(name)
