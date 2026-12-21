@@ -49,7 +49,7 @@ fun LazyListState.coverPast(density: Float, pageWidthPx: Int): Float {
 
 /** Big cover that parallaxes, then blurs, zooms and fades as the page scrolls under the floating bar. [content] draws the artwork. */
 @Composable
-fun CoverFrame(listState: LazyListState, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+fun CoverFrame(listState: LazyListState, modifier: Modifier = Modifier, aspect: Float = 1f, content: @Composable () -> Unit) {
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val canBlur = liveCoverBlur()
     Box(modifier.fillMaxWidth().padding(top = statusTop + CoverTop), contentAlignment = Alignment.TopCenter) {
@@ -57,7 +57,7 @@ fun CoverFrame(listState: LazyListState, modifier: Modifier = Modifier, content:
         Box(
             Modifier
                 .fillMaxWidth(CoverWidthFraction)
-                .aspectRatio(1f)
+                .aspectRatio(maxOf(com.mrgnstr.harmony.core.artwork.CoverGeometry.safe(aspect), 1f))
                 .graphicsLayer {
                     val dp = density
                     val scrolled = if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset.toFloat() else 1e6f

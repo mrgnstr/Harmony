@@ -6,12 +6,14 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -163,7 +165,7 @@ fun AlbumTile(
             }
         },
     ) {
-        ArtworkImage(album.artSongId, album.id, it.sharedCover(key, owner))
+        ArtworkImage(album.artSongId, album.id, it.sharedCover(key, owner), shape = TileCoverShape)
     }
 }
 
@@ -182,7 +184,13 @@ fun SongRow(
     showGoToArtist: Boolean = true,
     onRemoveFromPlaylist: (() -> Unit)? = null,
     onMore: (() -> Unit)? = null,
-    leading: (@Composable () -> Unit)? = { ArtworkImage(song.id, song.albumId, Modifier.size(48.dp).clip(RowCoverShape)) },
+    leading: (@Composable () -> Unit)? = {
+        // The playing state's dimming sits on the picture (not the square around it), so a non-square cover is not greyed round its edges.
+        ArtworkImage(
+            song.id, song.albumId, Modifier.size(48.dp), shape = RowCoverShape,
+            overlay = if (playing) ({ PlayingOverlay() }) else null,
+        )
+    },
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     var menuInitialized by remember { mutableStateOf(false) }
@@ -202,18 +210,7 @@ fun SongRow(
         titleColor = if (playing) MaterialTheme.colorScheme.primary else Color.Unspecified,
         onLongClick = openMenu,
         dimmed = LocalOfflineDim.current.song(song),
-        leading = leading?.let { art ->
-            {
-                Box(contentAlignment = Alignment.Center) {
-                    art()
-                    if (playing) {
-                        // Dimmed so the bars read on any cover; white like the text on a cover (scrims are black in every scheme).
-                        Box(Modifier.matchParentSize().clip(RowCoverShape).background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f)))
-                        com.mrgnstr.harmony.core.designsystem.icons.PlayingBars(size = 24.dp, tint = Color.White)
-                    }
-                }
-            }
-        },
+        leading = leading,
         trailing = {
             IconButton(onClick = openMenu) {
                 SymbolIcon(Symbols.MoreVert, "More", tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -350,4 +347,11 @@ fun PlayShuffleButtons(onPlay: () -> Unit, onShuffle: () -> Unit, modifier: Modi
             menuContent = {},
         )
     }
+}
+
+/** The playing state over a row's cover: dimmed so the bars read on any cover, white like the text on a cover (scrims are black in every scheme). */
+@Composable
+private fun BoxScope.PlayingOverlay() {
+    Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f)))
+    com.mrgnstr.harmony.core.designsystem.icons.PlayingBars(Modifier.align(Alignment.Center), size = 24.dp, tint = Color.White)
 }

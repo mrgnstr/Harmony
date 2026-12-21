@@ -97,6 +97,7 @@ import com.mrgnstr.harmony.core.designsystem.icons.SymbolIcon
 import com.mrgnstr.harmony.core.designsystem.icons.Symbols
 import com.mrgnstr.harmony.core.device.VisualTier
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineStart
@@ -347,30 +348,47 @@ fun PlayerSheet(
         val restingTop = screenH - with(density) { restingBottom.toPx() } + (dock?.let { with(density) { it.drop.toPx() } } ?: 0f) * dockedMove - miniH
         val statusTop = WindowInsets.statusBars.getTop(density).toFloat()
         val navBottom = WindowInsets.navigationBars.getBottom(density).toFloat()
+        // The cover is drawn whole, never cropped: its height follows its picture's aspect (the last one's until the next has loaded).
+        val cover = rememberCoverTransition(songId, snap.albumId, screenW.roundToInt())
+        val aspect = com.mrgnstr.harmony.core.artwork.CoverGeometry.aspectOf(cover.current?.bitmap)
+        // The mini player's cover is this tall, and as wide as its picture makes it; it stays left aligned, so the text follows its right edge.
         val miniArt = with(density) { MiniArt.toPx() }
+        val miniCoverW = miniArt * aspect
+        val miniCoverDp = with(density) { miniCoverW.toDp() }
         val miniArtX = margin + with(density) { MiniArtInset.toPx() }
         val miniArtY = restingTop + (miniH - miniArt) / 2f
 
-        // The cover is edge to edge and square. On a tall screen it sits centred between the status bar and the controls with blur
-        // above and below; on a short one it is pinned to the top, with no blur above, and the controls share what is left.
-        // In the classic layout it is inset with rounded corners, centred between the status bar and the controls (smaller if short of room).
+        // The cover is edge to edge (or, classic, inset with rounded corners) and as tall as its picture makes it. It sits centred between
+        // the status bar and the controls, blurred above and below, unless it does not fit there: then it is pinned to the top with no blur
+        // above it, and is drawn under the controls (CoverGeometry.fullTop, the same rule for every shape). Classic: as wide as the side margins
+        // allow, as tall as the room between the status bar and the controls allows; if too tall for that, scaled down to fit above the controls.
         val controlsNatural = with(density) { fullControlsHeight(showAudioInfo).toPx() }
         val naturalControlsTop = screenH - navBottom - with(density) { FullControlsBottomGap.toPx() } - controlsNatural
-        val fullArt = if (classic) {
-            minOf(screenW - 2 * with(density) { ClassicArtMargin.toPx() }, naturalControlsTop - statusTop - 2 * with(density) { ClassicArtGap.toPx() })
-                .coerceAtLeast(with(density) { MiniArt.toPx() } * 2f)
+        val classicRoom = naturalControlsTop - statusTop - 2 * with(density) { ClassicArtGap.toPx() }
+        val artW = if (classic) {
+            minOf(screenW - 2 * with(density) { ClassicArtMargin.toPx() }, classicRoom * aspect).coerceAtLeast(2f * miniArt * aspect)
         } else screenW
-        val artX = (screenW - fullArt) / 2f
-        val compact = !classic && naturalControlsTop - fullArt < statusTop
-        val fullArtY = if (compact) 0f else (statusTop + (naturalControlsTop - statusTop - fullArt) / 2f).roundToInt().toFloat()
-        val controlsTop = if (compact) fullArt else naturalControlsTop
+        val artH = artW / aspect
+        val artX = (screenW - artW) / 2f
+        // The controls keep the place a square cover would give them: below it when a square cover does not fit between the status bar and the
+        // controls (on a short screen), where they are otherwise. A taller cover is drawn under them; it never moves them.
+        val compact = !classic && naturalControlsTop - screenW < statusTop
+        // Where the controls actually are: a square cover's place on a short screen, else where they naturally sit. A cover is fitted above these.
+        val controlsTop = if (compact) screenW else naturalControlsTop
+        val fullArtY = if (classic) {
+            (statusTop + (naturalControlsTop - statusTop - artH) / 2f).roundToInt().toFloat()
+        } else {
+            com.mrgnstr.harmony.core.artwork.CoverGeometry.fullTop(aspect, artW, statusTop, controlsTop).roundToInt().toFloat()
+        }
         val controlsBottom = if (compact) screenH - navBottom else naturalControlsTop + controlsNatural
+        // Where the cover runs under the controls, they blur what is behind them (only then: a cover above them has nothing to blur).
 
         // Where the cover goes in a panel: small, top left, with the title beside it.
-        val headerSize = with(density) { PanelCoverSize.toPx() }
+        val headerH = with(density) { PanelCoverSize.toPx() }
+        val headerW = headerH * aspect
         val headerX = with(density) { PanelSide.toPx() }
         val headerY = statusTop + with(density) { PanelHeaderTop.toPx() }
-        val listTop = headerY + headerSize + with(density) { 10.dp.toPx() }
+        val listTop = headerY + headerH + with(density) { 10.dp.toPx() }
         // The lyrics view starts this much above that, under the header, so the fade at its top has room above the lines.
         val listOverlap = with(density) { LyricsTopOverlap.toPx() }
         val liveBlur = liveCoverBlur()
@@ -381,16 +399,20 @@ fun PlayerSheet(
         val upcoming = viewModel.queue.collectAsStateWithLifecycle().value.upcoming.take(PrewarmAhead).map { it.songId to it.albumId }
         if (!classic && (!shaderBlur || !liveBlur)) {
             val wPx = screenW.roundToInt(); val hPx = screenH.roundToInt()
-            val topPx = fullArtY.roundToInt(); val bottomPx = (fullArtY + fullArt).roundToInt()
-            LaunchedEffect(songId, snap.albumId, upcoming, specOf, wPx, hPx, topPx, bottomPx, shaderBlur, liveBlur) {
+            LaunchedEffect(songId, snap.albumId, upcoming, specOf, wPx, hPx, screenW, statusTop, controlsTop, shaderBlur, liveBlur) {
                 for ((id, album) in listOf(songId to snap.albumId) + upcoming) {
                     if (id == 0L) continue
-                    if (!shaderBlur) viewModel.coverStrips(specOf(id, album, wPx, hPx, topPx, bottomPx))
+                    // Each song's cover is placed by its own picture's shape, as the sheet will place it.
+                    if (!shaderBlur) {
+                        val a = viewModel.coverAspect(id, album)
+                        val top = com.mrgnstr.harmony.core.artwork.CoverGeometry.fullTop(a, screenW, statusTop, controlsTop).roundToInt()
+                        val bottom = top + (screenW / a).roundToInt()
+                        viewModel.coverStrips(specOf(id, album, wPx, hPx, top, bottom))
+                    }
                     if (!liveBlur) viewModel.diffusedCover(id, album)
                 }
             }
         }
-        val cover = rememberCoverTransition(songId, snap.albumId, fullArt.roundToInt())
         // Animated covers: the classic cover, and the full-screen one only where its surroundings are blurred live (the prerendered
         // strips are made once per cover and cannot move with it).
         val animateCover = com.mrgnstr.harmony.core.artwork.animatedCoversAllowed() && (classic || (shaderBlur && liveBlur))
@@ -449,8 +471,8 @@ fun PlayerSheet(
         // rises late, so it reaches the middle before it fills the screen (rising early would push it above the sheet's top, which
         // rises linearly, and clip it). Its height is the centre's share of the way to the open cover, which dips below the start
         // before rising because the cover grows downward faster than its top rises.
-        val coverSize: (Float) -> Float = { p -> lerp(miniArt, fullArt, p) }
-        val coverLeft: (Float) -> Float = { p -> lerp(miniArtX + miniArt / 2f, artX + fullArt / 2f, coverCenter(p)) - coverSize(p) / 2f }
+        val coverW: (Float) -> Float = { p -> lerp(miniCoverW, artW, p) }
+        val coverLeft: (Float) -> Float = { p -> lerp(miniArtX + miniCoverW / 2f, artX + artW / 2f, coverCenter(p)) - coverW(p) / 2f }
         val coverTop: (Float) -> Float = { p -> lerp(miniArtY, fullArtY, coverRise(p)) }
 
         // The expanding object is the mini player's own blurred pill, resized every frame to the full screen with corners that
@@ -471,18 +493,18 @@ fun PlayerSheet(
             )
         }
 
-        // A full-screen layer riding on the cover: its anchor (the full-width cover's square) is kept exactly on the cover, same
+        // A full-screen layer riding on the cover: its anchor (the full-width cover's box) is kept exactly on the cover, same
         // scale and position, and it is clipped to the anchor plus however much of the screen is open. So what is on it (the
         // blur, the controls) travels down with the cover and is cropped into it as the cover shrinks, instead of just fading.
         val riding: GraphicsLayerScope.() -> Unit = {
             val p = clamped()
             // In a panel the scene does not shrink onto the cover: it stays full screen, moves down with the pill's top edge and is clipped by it (k = 1).
             val k = panel.open.value
-            val s0 = lerp(miniArt / fullArt, 1f, p)
+            val s0 = lerp(miniArt / artH, 1f, p)
             val s = lerp(s0, 1f, k)
             transformOrigin = TransformOrigin(0f, fullArtY / screenH)
             scaleX = s; scaleY = s
-            // The anchor (the cover's square, at artX in the layer) sits on the cover.
+            // The anchor (the cover's box, at artX in the layer) sits on the cover.
             translationX = lerp(coverLeft(p) - s0 * artX, 0f, k)
             // In a panel it is pinned to the pill's top edge as it rises, like the mini player's own row.
             translationY = lerp(coverTop(p) - fullArtY, lerp(restingTop, 0f, p), k) + sag()
@@ -492,8 +514,8 @@ fun PlayerSheet(
             shape = RectShape(
                 RoundRect(
                     left = lerp(artX * (1f - p), 0f, k), top = lerp(fullArtY * (1f - p), 0f, k),
-                    right = lerp(artX + fullArt + p * (screenW - artX - fullArt), screenW, k),
-                    bottom = lerp(fullArtY + fullArt + p * (screenH - fullArtY - fullArt), screenH, k),
+                    right = lerp(artX + artW + p * (screenW - artX - artW), screenW, k),
+                    bottom = lerp(fullArtY + artH + p * (screenH - fullArtY - artH), screenH, k),
                     topLeftCornerRadius = r(corners.tl), topRightCornerRadius = r(corners.tr),
                     bottomRightCornerRadius = r(corners.br), bottomLeftCornerRadius = r(corners.bl),
                 ),
@@ -513,8 +535,8 @@ fun PlayerSheet(
             // The panel's spring can overshoot: an open share or a radius below 0 would make an inverted rect and a negative radius.
             val q = panel.q().coerceIn(0f, 1f)
             val o = (p * (1f - q)).coerceIn(0f, 1f)
-            val s0 = lerp(miniArt / fullArt, 1f, p)
-            val s = lerp(s0, lerp(miniArt, headerSize, p) / fullArt, q)
+            val s0 = lerp(miniArt / artH, 1f, p)
+            val s = lerp(s0, lerp(miniArt, headerH, p) / artH, q)
             transformOrigin = TransformOrigin(0f, fullArtY / screenH)
             scaleX = s; scaleY = s
             translationX = lerp(coverLeft(p), lerp(miniArtX, headerX, p), q) - s * artX
@@ -526,7 +548,7 @@ fun PlayerSheet(
             shape = RectShape(
                 RoundRect(
                     left = artX * (1f - o), top = fullArtY * (1f - o),
-                    right = artX + fullArt + o * (screenW - artX - fullArt), bottom = fullArtY + fullArt + o * (screenH - fullArtY - fullArt),
+                    right = artX + artW + o * (screenW - artX - artW), bottom = fullArtY + artH + o * (screenH - fullArtY - artH),
                     topLeftCornerRadius = r(corners.tl), topRightCornerRadius = r(corners.tr),
                     bottomRightCornerRadius = r(corners.br), bottomLeftCornerRadius = r(corners.bl),
                 ),
@@ -608,7 +630,7 @@ fun PlayerSheet(
                             alpha = fade(1f - (clamped() - 0.5f) / 0.5f)
                             // Pinned to the pill's top edge as it rises.
                             translationY = lerp(restingTop, 0f, clamped()) - restingTop + sag() }
-                        .padding(start = MiniArtInset + MiniArt + 12.dp, end = 8.dp),
+                        .padding(start = MiniArtInset + miniCoverDp + 12.dp, end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     // In a panel the full player's title travels here instead (until it is composed, this one stays).
@@ -660,8 +682,8 @@ fun PlayerSheet(
                 val p = clamped()
                 val q = panel.q()
                 // Between the header and the mini player the cover moves in a straight line.
-                val hp = lerp(miniArt, headerSize, p)
-                val s = lerp(lerp(miniArt / fullArt, 1f, p), hp / fullArt, q)
+                val hp = lerp(miniArt, headerH, p)
+                val s = lerp(lerp(miniArt / artH, 1f, p), hp / artH, q)
                 transformOrigin = TransformOrigin(0f, 0f)
                 scaleX = s; scaleY = s
                 translationX = lerp(coverLeft(p), lerp(miniArtX, headerX, p), q)
@@ -670,7 +692,7 @@ fun PlayerSheet(
                 // Classic: the on-screen radius follows the cover's size, from the mini player's radius (at the thumbnail's size) up to the
                 // setting (at full size): tied to the scale, but not proportional, so a small cover isn't left nearly square.
                 val radius = if (classic) {
-                    val t = ((s * fullArt - miniArt) / (fullArt - miniArt)).coerceIn(0f, 1f)
+                    val t = ((s * artH - miniArt) / (artH - miniArt)).coerceIn(0f, 1f)
                     lerp(MiniArtRadius.toPx(), classicRadius.toPx(), t) / s
                 } else lerp(lerp(MiniArtRadius.toPx(), 0f, p), lerp(MiniArtRadius.toPx(), PanelCoverRadius.toPx(), p), q) / s
                 shape = RectShape(RoundRect(0f, 0f, size.width, size.height, CornerRadius(radius)))
@@ -687,7 +709,7 @@ fun PlayerSheet(
                 cover,
                 Modifier
                     .wrapContentSize(Alignment.TopStart, unbounded = true)
-                    .size(with(density) { fullArt.toDp() }, with(density) { fullArt.toDp() })
+                    .size(with(density) { artW.toDp() }, with(density) { artH.toDp() })
                     .graphicsLayer {
                         placeCover()
                         // In a panel the cover is drawn by the one further up (the header's); until that is composed, this one stays.
@@ -701,7 +723,7 @@ fun PlayerSheet(
                 // cover (none on a bright one, whose controls are dark). Eased out, so it is already strong where the title sits.
                 if (coverColors.scrim > 0.01f && com.mrgnstr.harmony.core.debug.DebugOptions.scrim.on) {
                     // The curve starts inside the cover's bottom edge (by [ScrimIntoCover] of the cover's height), so it is already strong at the title.
-                    val from = ((fullArtY + fullArt * (1f - ScrimIntoCover)) / screenH).coerceIn(0f, 1f)
+                    val from = ((fullArtY + artH * (1f - ScrimIntoCover)) / screenH).coerceIn(0f, 1f)
                     val a = coverColors.scrim
                     Box(
                         Modifier.fillMaxSize().background(
@@ -744,13 +766,13 @@ fun PlayerSheet(
                     if (panel.visible && !panelFlow) {
                         CoverBox(
                             cover,
-                            Modifier.offset { IntOffset(0, fullArtY.roundToInt()) }.size(with(density) { fullArt.toDp() }),
+                            Modifier.offset { IntOffset(0, fullArtY.roundToInt()) }.size(with(density) { artW.toDp() }, with(density) { artH.toDp() }),
                         )
                     }
                     if (showFull && sceneShown) {
                         CoverExtension(
                             songId = songId, albumId = snap.albumId, cover = cover,
-                            coverTopPx = fullArtY, coverSizePx = fullArt, blurInside = insideShare, load = viewModel::coverStrips, ready = viewModel::coverStripsIfReady,
+                            coverTopPx = fullArtY, coverWidthPx = artW, coverHeightPx = artH, blurInside = insideShare, load = viewModel::coverStrips, ready = viewModel::coverStripsIfReady,
                         )
                         sceneScrim()
                     }
@@ -786,7 +808,7 @@ fun PlayerSheet(
                     // The lyrics come up from under the cover as it shrinks away (inside the fade above the controls, which stays put).
                     Box(Modifier.fillMaxSize().graphicsLayer(riding).graphicsLayer { alpha = sceneAlpha() }) {
                         LyricsView(
-                            lyrics, progress, snap.isPlaying, viewModel::positionNow, panel, listTop - listOverlap, fileAccess, { (1f - panel.q()) * (fullArtY + fullArt - listTop + listOverlap).coerceAtLeast(0f) }, viewModel::seekTo,
+                            lyrics, progress, snap.isPlaying, viewModel::positionNow, panel, listTop - listOverlap, fileAccess, { (1f - panel.q()) * (fullArtY + artH - listTop + listOverlap).coerceAtLeast(0f) }, viewModel::seekTo,
                             offsetMs = lyricsOffset, wantsToPlay = snap.wantsToPlay,
                             modifier = Modifier
                                 .offset { IntOffset(0, (listTop - listOverlap).roundToInt()) }
@@ -798,7 +820,7 @@ fun PlayerSheet(
                         cover,
                         Modifier
                             .wrapContentSize(Alignment.TopStart, unbounded = true)
-                            .size(with(density) { fullArt.toDp() }, with(density) { fullArt.toDp() })
+                            .size(with(density) { artW.toDp() }, with(density) { artH.toDp() })
                             .graphicsLayer { placeCover() }
                             // After the layer, so the touch area is the cover as drawn: it closes the panel.
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = panel.panel != NowPlayingPanel.None) {
@@ -833,7 +855,7 @@ fun PlayerSheet(
                         ) {
                             CoverExtension(
                                 songId = songId, albumId = snap.albumId, cover = cover,
-                                coverTopPx = fullArtY, coverSizePx = fullArt, blurInside = insideShare, load = viewModel::coverStrips,
+                                coverTopPx = fullArtY, coverWidthPx = artW, coverHeightPx = artH, blurInside = insideShare, load = viewModel::coverStrips,
                             )
                             sceneScrim()
                         }
@@ -845,13 +867,14 @@ fun PlayerSheet(
                         PlayingTitle(
                             snap, favourite, viewModel::toggleFavourite, panel,
                             headerShift = headerY + with(density) { PanelCoverSize.toPx() / 2f - TitleRowHeight.toPx() / 2f } - controlsTop,
+                            headerCoverWidth = with(density) { headerW.toDp() },
                             sheetProgress = clamped,
                             miniShift = androidx.compose.ui.geometry.Offset(
-                                headerX + headerSize + with(density) { PanelHeaderGap.toPx() } - (miniArtX + miniArt + with(density) { 12.dp.toPx() }),
-                                headerY + headerSize / 2f - miniH / 2f,
+                                headerX + headerW + with(density) { PanelHeaderGap.toPx() } - (miniArtX + miniCoverW + with(density) { 12.dp.toPx() }),
+                                headerY + headerH / 2f - miniH / 2f,
                             ),
                             miniTextWidth = {
-                                miniW - with(density) { (MiniArtInset + MiniArt + 12.dp + 8.dp + 48.dp + 48.dp * (1f - nextGone)).toPx() }
+                                miniW - with(density) { (MiniArtInset + miniCoverDp + 12.dp + 8.dp + 48.dp + 48.dp * (1f - nextGone)).toPx() }
                             },
                             miniTitleSize = MaterialTheme.typography.titleMediumEmphasized.fontSize,
                             miniArtistSize = MaterialTheme.typography.bodySmall.fontSize,
@@ -892,7 +915,8 @@ fun PlayerSheet(
                     DebugOverlay(
                         Modifier
                             .offset { IntOffset(artX.roundToInt(), fullArtY.roundToInt()) }
-                            .size(with(density) { fullArt.toDp() }),
+                            // Only the cover above the controls: over them, the switches' touch area would take the controls' taps.
+                            .size(with(density) { artW.toDp() }, with(density) { (min(artH, controlsTop - fullArtY)).coerceAtLeast(1f).toDp() }),
                     )
                 }
             }

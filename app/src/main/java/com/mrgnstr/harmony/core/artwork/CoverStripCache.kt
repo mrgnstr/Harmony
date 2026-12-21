@@ -33,13 +33,13 @@ data class CoverStripSpec(
     val edgeVertical: Boolean = true,
     val sharpCover: Boolean = true,
     val far: Boolean = true,
-    /** How far the blur reaches into the cover, as a share of the cover's height (the setting; 0 = off). */
+    /** How far the blur reaches into the cover, as a share of the cover's width (the setting; 0 = off). */
     val insideShare: Float = BlurInside,
 ) {
     // The strips are built on the live blur's grid (one row or column per LiveBlurDownscale screen px) with the cover's edge on a
     // row boundary, and drawn scaled up by exactly that.
     /** How many grid rows each strip reaches into the cover (the blur's zone inside it; at least the one the layer always shows). */
-    val insideRows: Int get() = ceil(insideShare * coverPx / Q).toInt().coerceIn(1, max(1, coverPx / (2 * Q)))
+    val insideRows: Int get() = ceil(insideShare * widthPx / Q).toInt().coerceIn(1, max(1, coverPx / (2 * Q)))
     val aboveRows: Int get() = ceil(aboveCoverPx / Q.toFloat()).toInt()
     val belowRows: Int get() = ceil(belowCoverPx / Q.toFloat()).toInt()
     /** Screen px the strips reach into the cover. */
@@ -72,12 +72,24 @@ class CoverStripCache @Inject constructor(
 
     fun peek(spec: CoverStripSpec): CoverStrips? = cache.get(keyOf(spec))
 
+    private val aspects = LruCache<String, Float>(64)
+
+    /** The picture's aspect (width / height) before its strips are built, so the cover's place can be worked out for songs ahead. */
+    suspend fun aspectOf(songId: Long, albumId: Long): Float {
+        val key = ArtworkKey(songId, albumId).cacheKey
+        aspects.get(key)?.let { return it }
+        return withContext(Dispatchers.Default) {
+            val small = ArtworkDecoder.decode(context, songId, albumId, 256) ?: return@withContext 1f
+            CoverGeometry.safe(small.width.toFloat() / small.height).also { aspects.put(key, it) }
+        }
+    }
+
     suspend fun get(spec: CoverStripSpec): CoverStrips? {
         val key = keyOf(spec)
         cache.get(key)?.let { return it }
         return withContext(Dispatchers.Default) {
             // The same size the live blur decodes its cover at.
-            val decoded = ArtworkDecoder.decode(context, spec.songId, spec.albumId, spec.coverPx.coerceIn(256, 2048))
+            val decoded = ArtworkDecoder.decode(context, spec.songId, spec.albumId, maxOf(spec.widthPx, spec.coverPx).coerceIn(256, 2048))
                 ?: return@withContext null
             val strips = build(decoded, spec)
             cache.put(key, strips)

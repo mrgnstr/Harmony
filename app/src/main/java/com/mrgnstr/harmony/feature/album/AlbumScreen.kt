@@ -41,6 +41,8 @@ import com.mrgnstr.harmony.core.artwork.AnimatedCoverOverlay
 import com.mrgnstr.harmony.core.artwork.AnimatedCovers
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -138,6 +140,12 @@ fun AlbumRoute(
     val titleGapPx = with(density) { HeaderGap.toPx() }
 
     // Songs waiting for a playlist to be picked (a track, or the whole album).
+    // The cover is as tall as its picture makes it (not cropped), so the page needs the picture's shape before it is drawn.
+    val context = LocalContext.current
+    val firstSong = state.songs.firstOrNull()
+    val coverAspect by produceState(1f, firstSong?.id, firstSong?.albumId) {
+        value = firstSong?.let { com.mrgnstr.harmony.core.artwork.CoverGeometry.artworkAspect(context, it.id, it.albumId) } ?: 1f
+    }
     var playlistFor by remember { mutableStateOf<List<Song>?>(null) }
     var showShareSheet by remember { mutableStateOf(false) }
 
@@ -151,7 +159,7 @@ fun AlbumRoute(
                 contentPadding = sides.padding(bottom = LocalBottomBarInset.current + 16.dp),
             ) {
                 item(key = "cover", contentType = "cover") {
-                    CoverFrame(listState) {
+                    CoverFrame(listState, aspect = coverAspect) {
                         state.songs.firstOrNull()?.let { song ->
                             // The animated cover is inside the shared element, so it is there in flight too and fades back to the
                             // still one as the page leaves (the tile it lands on is still).

@@ -42,6 +42,11 @@ class AudioFormatTest {
         assertNull(AudioFormat.channelLayout(2))
     }
 
+    @Test fun atmosPillIsJustItsName() {
+        val atmos = AudioFormat(AudioFormat.DOLBY_ATMOS, lossless = false, sampleRateHz = 48_000, bitDepth = 0, channels = 8, bitRateKbps = 768)
+        assertEquals("Dolby Atmos", atmos.pill.text)
+    }
+
     @Test fun atmosIsJustDolbyAtmos() {
         val atmos = AudioFormat(AudioFormat.codecName("audio/eac3-joc"), false, 48_000, 0, channels = 6)
         assertEquals(listOf("Dolby Atmos"), texts(atmos, atmos.copy(channels = 8)))

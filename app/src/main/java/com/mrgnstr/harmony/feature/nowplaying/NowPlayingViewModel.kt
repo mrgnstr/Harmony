@@ -209,6 +209,9 @@ class NowPlayingViewModel @Inject constructor(
     /** The pre-blurred strips around the cover (where the live shader is off); computed off the main thread and cached. */
     suspend fun coverStrips(spec: CoverStripSpec): CoverStrips? = stripCache.get(spec)
 
+    /** The cover's aspect (width / height), so the cover ahead can be placed before its blur is built. */
+    suspend fun coverAspect(songId: Long, albumId: Long): Float = stripCache.aspectOf(songId, albumId)
+
     /** What is already built (no work, main thread): lets the screen start with the blur in place. */
     fun coverStripsIfReady(spec: CoverStripSpec): CoverStrips? = stripCache.peek(spec)
     fun diffusedCoverIfReady(songId: Long, albumId: Long) = diffusedArt.peek(songId, albumId)

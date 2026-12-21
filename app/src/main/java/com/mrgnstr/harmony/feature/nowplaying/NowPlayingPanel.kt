@@ -27,6 +27,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
@@ -45,6 +46,7 @@ import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
@@ -248,6 +250,8 @@ internal fun PlayingTitle(
     onFavourite: () -> Unit,
     panel: PanelState,
     headerShift: Float,
+    /** The header cover's width (its height is [PanelCoverSize]): the title starts after it. */
+    headerCoverWidth: Dp,
     /** Where the text goes between the panel and the mini player: how far the sheet is open, and the offset (px) from the panel's place to the pill's at 0. */
     sheetProgress: () -> Float,
     miniShift: androidx.compose.ui.geometry.Offset,
@@ -288,7 +292,7 @@ internal fun PlayingTitle(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // Room for the small cover grows as the panel opens.
-        Spacer(Modifier.layout { _, _ -> layout(((PanelCoverSize + PanelHeaderGap).roundToPx() * titleLag(panel.q())).roundToInt(), 0) {} })
+        Spacer(Modifier.layout { _, _ -> layout(((headerCoverWidth + PanelHeaderGap).roundToPx() * titleLag(panel.q())).roundToInt(), 0) {} })
         Column(
             Modifier.weight(1f).layout { measurable, constraints ->
                 val away = (1f - sheetProgress()) * panel.q()
@@ -421,3 +425,4 @@ internal fun FrostLayer(panel: PanelState, modifier: Modifier = Modifier) {
         ),
     )
 }
+

@@ -336,7 +336,7 @@ private fun SectionTitle(title: String, icon: Symbol, background: androidx.compo
 
 @Composable
 private fun Cover(item: QueueItem, modifier: Modifier = Modifier) {
-    ArtworkImage(item.songId, item.albumId, modifier.size(44.dp).clip(RoundedCornerShape(10.dp)))
+    ArtworkImage(item.songId, item.albumId, modifier.size(44.dp), shape = RoundedCornerShape(10.dp))
 }
 
 @Composable

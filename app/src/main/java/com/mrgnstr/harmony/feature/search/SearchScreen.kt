@@ -855,7 +855,7 @@ private fun TopResultCard(
                 ArtworkImage(
                     album.artSongId,
                     album.id,
-                    Modifier.size(80.dp).clip(RoundedCornerShape(16.dp)).sharedCover(coverKey, owner),
+                    Modifier.size(80.dp).sharedCover(coverKey, owner), shape = RoundedCornerShape(16.dp),
                 )
             }
             menuContent = {
@@ -873,7 +873,7 @@ private fun TopResultCard(
             onCardClick = onPlaySong
             onPlayClick = onPlaySong
             artwork = {
-                ArtworkImage(song.id, song.albumId, Modifier.size(80.dp).clip(RoundedCornerShape(16.dp)))
+                ArtworkImage(song.id, song.albumId, Modifier.size(80.dp), shape = RoundedCornerShape(16.dp))
             }
             menuContent = {
                 if (menuInitialized) {
@@ -987,7 +987,7 @@ private fun SearchAlbumRow(
             ArtworkImage(
                 album.artSongId,
                 album.id,
-                Modifier.size(56.dp).clip(RowCoverShape).sharedCover(coverKey, owner),
+                Modifier.size(56.dp).sharedCover(coverKey, owner), shape = RowCoverShape,
             )
         },
         trailing = {

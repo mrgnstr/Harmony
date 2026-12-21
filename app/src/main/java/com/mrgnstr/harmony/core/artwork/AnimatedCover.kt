@@ -46,6 +46,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 /** The switches every animated cover reads, and loading one. */
 object AnimatedCovers {
@@ -177,20 +178,20 @@ class AnimatedCover internal constructor(private val frames: CoverFrames) {
         }
     }
 
-    /** Draws the cover over [size] (cropped to fill), with [alpha] for the whole of it. */
+    /** Draws the cover over [size], whole and centred (fitted, never cropped), with [alpha] for the whole of it. */
     fun DrawScope.draw(shown: Shown, alpha: Float, size: Size = this.size) {
         val a = alpha * shown.appear
         if (a <= 0f) return
-        val src = IntSize(frames.width, frames.height)
-        val scale = maxOf(size.width / src.width, size.height / src.height)
-        val cw = (size.width / scale).toInt().coerceIn(1, src.width)
-        val ch = (size.height / scale).toInt().coerceIn(1, src.height)
-        val srcOffset = IntOffset((src.width - cw) / 2, (src.height - ch) / 2)
-        val dst = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1))
-        drawImage(shown.frame, srcOffset, IntSize(cw, ch), dstSize = dst, alpha = a, filterQuality = FilterQuality.Medium)
+        val src = IntSize(shown.frame.width, shown.frame.height)
+        val scale = minOf(size.width / src.width, size.height / src.height)
+        val dw = (src.width * scale).roundToInt().coerceAtLeast(1)
+        val dh = (src.height * scale).roundToInt().coerceAtLeast(1)
+        val dstOffset = IntOffset(((size.width - dw) / 2f).roundToInt(), ((size.height - dh) / 2f).roundToInt())
+        val dst = IntSize(dw, dh)
+        drawImage(shown.frame, IntOffset.Zero, src, dstOffset = dstOffset, dstSize = dst, alpha = a, filterQuality = FilterQuality.Medium)
         val next = shown.next
         if (next != null && shown.mix > 0f) {
-            drawImage(next, srcOffset, IntSize(cw, ch), dstSize = dst, alpha = a * shown.mix, filterQuality = FilterQuality.Medium)
+            drawImage(next, IntOffset.Zero, IntSize(next.width, next.height), dstOffset = dstOffset, dstSize = dst, alpha = a * shown.mix, filterQuality = FilterQuality.Medium)
         }
     }
 

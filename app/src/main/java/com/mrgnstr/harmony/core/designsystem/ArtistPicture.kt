@@ -12,5 +12,5 @@ import java.io.File
 fun ArtistPicture(artist: Artist, modifier: Modifier = Modifier) {
     val image = artist.imagePath
     if (image != null) AsyncImage(File(image), null, modifier, contentScale = ContentScale.Crop)
-    else ArtworkImage(artist.artSongId, artist.artAlbumId, modifier)
+    else ArtworkImage(artist.artSongId, artist.artAlbumId, modifier, crop = true)
 }

@@ -14,7 +14,7 @@ internal class StripPixels(val pixels: IntArray, val width: Int, val height: Int
  * The live blur ([EdgeBlur] in CoverExtension.kt) on the CPU, for one strip on one side of the cover. Plain Kotlin (no Android
  * types) so it can be unit tested. It does what the live layer does, in the same units (a grid of [LiveBlurDownscale] screen px,
  * the cover's edge on a row boundary):
- *  - the scene is the cover (centre-cropped like the live one) with its last [StretchRows] screen px stretched over the space
+ *  - the scene is the cover (the whole picture, fitted to its box like the live one) with its last [StretchRows] screen px stretched over the space
  *    beyond the edge, sampled the way the mirrored copy is (an extension row at distance d shows the cover d+1 rows in, scaled);
  *  - every level of the live layer (the fixed gaussians inside and outside, then the far one) is a true gaussian of the scene,
  *    sideways, and vertically by the zone's sigma outside / the same sigma inside, clamped at the edges, as Android's blur;
@@ -30,7 +30,8 @@ internal object StripRenderer {
         val q = LiveBlurDownscale
         val w = ceil(spec.widthPx / q).toInt().coerceAtLeast(2)
         val colPx = spec.widthPx.toFloat() / w
-        val sizeL = spec.coverPx / q
+        // The blur's sizes are shares of the cover's width (the full-screen cover spans the screen), as in the live layer.
+        val sizeL = spec.widthPx / q
         val insideRows = spec.insideRows
         val insideActive = spec.inside && spec.insideShare > 0f
         val insideSigma = BlurInsideSigma * sizeL

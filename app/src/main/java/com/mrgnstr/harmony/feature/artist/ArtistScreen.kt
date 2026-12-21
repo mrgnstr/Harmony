@@ -221,7 +221,7 @@ private fun LatestRelease(album: Album, onOpen: () -> Unit, onPlay: () -> Unit) 
                     .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ArtworkImage(album.artSongId, album.id, Modifier.size(80.dp).clip(RoundedCornerShape(16.dp)).sharedCover(coverKey, owner))
+                ArtworkImage(album.artSongId, album.id, Modifier.size(80.dp).sharedCover(coverKey, owner), shape = RoundedCornerShape(16.dp))
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                     Text("Latest Release", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     Text(album.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)

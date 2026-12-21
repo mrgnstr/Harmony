@@ -302,6 +302,9 @@ internal fun FullPlayerControls(
                     lyrics?.hasTranslations == true, lyrics?.hasPronunciations == true, panel,
                     Modifier
                         .align(Alignment.CenterStart)
+                        // The heart sits in a 48 dp frame, its 40 dp button 4 dp in from it: the translation button takes the same 4 dp from the
+                        // row's edge, so the two are the same distance from the screen's sides.
+                        .padding(start = 4.dp)
                         // Minimized, it goes with the audio info (only the heart stays).
                         .graphicsLayer { alpha = panel.q() * ControlsMotion.fade(panel.controlsHidden.value) }
                         .placedWhen(remember(panel) { derivedStateOf { panel.q() > 0.5f && ControlsMotion.fade(panel.controlsHidden.value) > 0.02f } }),

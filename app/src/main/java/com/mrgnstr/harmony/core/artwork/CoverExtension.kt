@@ -223,32 +223,33 @@ internal fun rememberCoverTransition(songId: Long, albumId: Long, sizePx: Int): 
 
 /** Draws [state]'s cover, crossfading from the previous cover when [CoverTransition.from] is set. */
 @Composable
-internal fun CoverBox(state: CoverTransition, modifier: Modifier = Modifier) {
+internal fun CoverBox(state: CoverTransition, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Fit) {
     Box(modifier) {
         val prev = state.from
         val curr = state.current
         if (prev != null) {
-            SingleCover(prev, state.motionMix, Modifier.fillMaxSize())
+            SingleCover(prev, state.motionMix, Modifier.fillMaxSize(), contentScale)
         }
         if (curr != null) {
             SingleCover(
                 curr, state.motionMix,
                 Modifier.fillMaxSize().then(if (prev != null) Modifier.graphicsLayer { alpha = state.alpha.value } else Modifier),
+                contentScale,
             )
         } else {
-            SingleCover(null, state.motionMix, Modifier.fillMaxSize())
+            SingleCover(null, state.motionMix, Modifier.fillMaxSize(), contentScale)
         }
     }
 }
 
 @Composable
-private fun SingleCover(cover: LoadedCover?, mix: () -> Float, modifier: Modifier) {
+private fun SingleCover(cover: LoadedCover?, mix: () -> Float, modifier: Modifier, contentScale: ContentScale = ContentScale.Fit) {
     val bitmap = cover?.bitmap
     val motion = cover?.motion
     if (bitmap != null && motion != null) {
         // The still under the animation: shown while the first frame decodes, and through it as the player fades the motion out.
         Box(modifier) {
-            Image(bitmap = bitmap, contentDescription = null, contentScale = ContentScale.Crop, filterQuality = FilterQuality.Medium, modifier = Modifier.fillMaxSize())
+            Image(bitmap = bitmap, contentDescription = null, contentScale = contentScale, filterQuality = FilterQuality.Medium, modifier = Modifier.fillMaxSize())
             // Frames are read in the draw phase: a new one redraws every copy of the cover, never recomposes.
             Spacer(Modifier.fillMaxSize().drawBehind { motion.shown?.let { with(motion) { draw(it, mix().coerceIn(0f, 1f)) } } })
         }
@@ -256,7 +257,7 @@ private fun SingleCover(cover: LoadedCover?, mix: () -> Float, modifier: Modifie
         Image(
             bitmap = bitmap,
             contentDescription = null,
-            contentScale = ContentScale.Crop,
+            contentScale = contentScale,
             filterQuality = FilterQuality.Medium,
             modifier = modifier,
         )
@@ -279,7 +280,9 @@ fun CoverExtension(
     albumId: Long,
     cover: CoverTransition,
     coverTopPx: Float,
-    coverSizePx: Float,
+    /** The cover's width: the screen's, full-screen. The blur's sizes are shares of it. */
+    coverWidthPx: Float,
+    coverHeightPx: Float,
     blurInside: Float,
     load: suspend (CoverStripSpec) -> CoverStrips?,
     modifier: Modifier = Modifier,
@@ -289,18 +292,18 @@ fun CoverExtension(
     BoxWithConstraints(modifier.fillMaxSize()) {
         val w = constraints.maxWidth.toFloat()
         val h = constraints.maxHeight.toFloat()
-        val coverBottom = coverTopPx + coverSizePx
+        val coverBottom = coverTopPx + coverHeightPx
         if (live) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 // The box on each side reaches into the cover by the blur's zone plus room for its kernel.
-                val reach = (blurInside + 3f * BlurInsideSigma) * coverSizePx + 2f * LiveBlurDownscale
+                val reach = (blurInside + 3f * BlurInsideSigma) * coverWidthPx + 2f * LiveBlurDownscale
                 if (coverBottom < h - 1f) {
                     val y0 = (coverBottom - reach).coerceAtLeast(0f)
-                    EdgeBlur(cover, coverTopPx, coverSizePx, w, y0, h, coverBottom, below = true, blurInside = blurInside)
+                    EdgeBlur(cover, coverTopPx, coverWidthPx, coverHeightPx, w, y0, h, coverBottom, below = true, blurInside = blurInside)
                 }
                 if (coverTopPx > 1f) {
                     val y1 = (coverTopPx + reach).coerceAtMost(h)
-                    EdgeBlur(cover, coverTopPx, coverSizePx, w, 0f, y1, coverTopPx, below = false, blurInside = blurInside)
+                    EdgeBlur(cover, coverTopPx, coverWidthPx, coverHeightPx, w, 0f, y1, coverTopPx, below = false, blurInside = blurInside)
                 }
             }
         } else {
@@ -403,7 +406,8 @@ private fun PrecomputedExtension(
 private fun EdgeBlur(
     cover: CoverTransition,
     coverTopPx: Float,
-    coverSizePx: Float,
+    coverWidthPx: Float,
+    coverHeightPx: Float,
     widthPx: Float,
     boxTopPx: Float,
     boxBottomPx: Float,
@@ -415,7 +419,8 @@ private fun EdgeBlur(
     val q = LiveBlurDownscale
     val layerW = widthPx / q
     val layerH = (boxBottomPx - boxTopPx) / q
-    val sizeLayer = coverSizePx / q
+    val sizeLayer = coverWidthPx / q
+    val heightLayer = coverHeightPx / q
     val edgeY = (edgeScreenPx - boxTopPx) / q
     val inside = DebugOptions.blurInside.on
     val outside = DebugOptions.blurOutside.on
@@ -479,7 +484,7 @@ private fun EdgeBlur(
         ) {
             levels.forEach { (effect, mask) ->
                 Box(Modifier.fillMaxSize().effectThenMask(effect, mask)) {
-                    StretchedCover(cover, coverTopPx / q, sizeLayer, boxTopPx / q, boxBottomPx / q, layerW, below, q)
+                    StretchedCover(cover, coverTopPx / q, heightLayer, boxTopPx / q, boxBottomPx / q, layerW, below, q)
                 }
             }
         }
@@ -505,12 +510,12 @@ private fun RuntimeShader.setWantUniforms(edgeY: Float, below: Boolean, size: Fl
  * this side ([y1] below, [y0] above). All in the layer's pixels, [q] screen px each.
  */
 @Composable
-private fun StretchedCover(cover: CoverTransition, coverTop: Float, coverSize: Float, y0: Float, y1: Float, width: Float, below: Boolean, q: Float) {
+private fun StretchedCover(cover: CoverTransition, coverTop: Float, coverHeight: Float, y0: Float, y1: Float, width: Float, below: Boolean, q: Float) {
     val density = LocalDensity.current
     val tile = Modifier
         .wrapContentSize(Alignment.TopStart, unbounded = true)
-        .size(with(density) { width.toDp() }, with(density) { coverSize.toDp() })
-    val space = (if (below) y1 - (coverTop + coverSize) else coverTop - y0) + 1f
+        .size(with(density) { width.toDp() }, with(density) { coverHeight.toDp() })
+    val space = (if (below) y1 - (coverTop + coverHeight) else coverTop - y0) + 1f
     val rows = StretchRows / q
     // More than the 1 px guard means there is real room beyond the edge to stretch into (an inside-cover layer has none: it stops
     // at the edge).
@@ -519,6 +524,7 @@ private fun StretchedCover(cover: CoverTransition, coverTop: Float, coverSize: F
         // extension meeting exactly at the edge each half-cover the pixel on it, and the gap shows as a thin line across the screen.
         CoverBox(
             state = cover,
+            contentScale = ContentScale.FillBounds,
             modifier = tile.graphicsLayer {
                 translationY = coverTop - y0 + if (below) -1f else 1f
                 transformOrigin = TransformOrigin(0.5f, if (below) 1f else 0f)
@@ -526,7 +532,7 @@ private fun StretchedCover(cover: CoverTransition, coverTop: Float, coverSize: F
             },
         )
     }
-    CoverBox(state = cover, modifier = tile.graphicsLayer { translationY = coverTop - y0 })
+    CoverBox(state = cover, modifier = tile.graphicsLayer { translationY = coverTop - y0 }, contentScale = ContentScale.FillBounds)
 }
 
 // [blurSigmaAt] in AGSL (everything in low-res px): s(p) is the distance outside the cover's edge (negative inside).

@@ -76,7 +76,7 @@ fun AddSongsSheet(songs: List<Song>, exclude: Set<Long>, onAdd: (List<Song>) -> 
                         Modifier.fillMaxWidth().clickable(onClick = toggle).padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        ArtworkImage(song.id, song.albumId, Modifier.size(48.dp).clip(RowCoverShape))
+                        ArtworkImage(song.id, song.albumId, Modifier.size(48.dp), shape = RowCoverShape)
                         Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
                             Text(song.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(

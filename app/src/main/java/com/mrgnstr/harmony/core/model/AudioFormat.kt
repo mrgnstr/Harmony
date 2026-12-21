@@ -9,9 +9,11 @@ data class AudioFormat(val codec: String, val lossless: Boolean, val sampleRateH
 
     /**
      * Now Playing's pill: "[layout ]codec" and then bit depth + sample rate for lossless, bitrate + sample rate for lossy
-     * (each part left out when unknown).
+     * (each part left out when unknown). Atmos is just its name: Apple's Atmos files all share one bitrate and rate, so the
+     * numbers only make the pill too wide for the controls.
      */
     val pill: FormatTag get() {
+        if (atmos) return FormatTag(DOLBY_ATMOS, FormatIcon.Dolby)
         val layout = channelLayout(channels)
         val dolby = codec in DolbyCodecs
         val name = if (layout != null && !atmos) "$layout $codec" else codec
